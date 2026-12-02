@@ -2,12 +2,14 @@ import { describe, expect, it } from 'vitest'
 import type { Context } from '@deepseek-ai/cordis'
 import type { ToolDefinition, ToolRunContext } from '@deepseek-ai/dsh-tools'
 import { apply, inject, name } from '../src/index.js'
+import { DEFAULT_IMPACT_RULES } from '../src/impacts.js'
 import { DEFAULT_STAGE_REQUIREMENTS } from '../src/stages.js'
 import type { Config } from '../src/config.js'
 
 const CONFIG: Config = {
   stageRequirements: structuredClone(DEFAULT_STAGE_REQUIREMENTS),
   autoPropose: true,
+  impactRules: structuredClone(DEFAULT_IMPACT_RULES),
 }
 
 function registerWithFakeContext(): ToolDefinition[] {
@@ -27,6 +29,7 @@ function registerWithFakeContext(): ToolDefinition[] {
       info() {},
       debug() {},
     }),
+    emit() {},
   } as unknown as Context
 
   apply(fakeContext, CONFIG)
@@ -39,8 +42,12 @@ describe('heimdall plugin registration', () => {
     expect(inject).toEqual(['tools'])
 
     const registered = registerWithFakeContext()
-    expect(registered).toHaveLength(1)
-    expect(registered[0]?.name).toBe('hermod_advance_stage')
+    expect(registered.map((tool) => tool.name).sort()).toEqual([
+      'hermod_advance_stage',
+      'hermod_get_canvas',
+      'hermod_resolve_canvas',
+      'hermod_resolve_decision',
+    ])
     expect(registered[0]?.description).toContain('clarification_required')
   })
 
@@ -75,7 +82,7 @@ describe('heimdall plugin registration', () => {
     } as unknown as ToolRunContext
 
     await expect(
-      tool!.execute({ stage: 'sourcing' } as never, exec),
+      tool!.execute({ stage: 'sourcing', contract: 'not-an-object' } as never, exec),
     ).rejects.toThrow()
   })
 })

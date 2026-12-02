@@ -1,13 +1,66 @@
 import { defineTool, type ToolDefinition } from '@deepseek-ai/dsh-tools'
-import type { CanvasStore } from './canvas.js'
+import { CanvasError, sortHotspots } from './canvas.js'
+import type {
+  CanvasSnapshot,
+  DecisionNode,
+  JsonValue,
+  RiskHotspot,
+} from './canvas.js'
+import type { CanvasEventAction, HermodCanvasEvent } from './events.js'
 import type { Config } from './config.js'
 import { BLOCKING_KINDS, runAdvanceStage } from './advance-stage.js'
 import { CANVAS_STATES, EXECUTORS, IMPACT_LEVELS } from './canvas.js'
+import { CANVAS_MUTATION_OUTPUT_SCHEMA } from './schemas.js'
 import { DESIGN_STAGES } from './stages.js'
+import type { CanvasStore } from './canvas.js'
 
-export interface AdvanceStageToolDeps {
+export interface HeimdallToolDeps {
   store: CanvasStore
   config: Config
+  /** Kvasir listens on `hermod/canvas-event`; absent in unit tests. */
+  onCanvasEvent?: (event: HermodCanvasEvent) => void
+}
+
+/** @deprecated Use HeimdallToolDeps. */
+export type AdvanceStageToolDeps = HeimdallToolDeps
+
+interface CanvasMutationResult {
+  passed: boolean
+  action: string
+  reason?: string
+  canvas?: CanvasSnapshot
+  decisionNodes?: DecisionNode[]
+  riskHotspots?: RiskHotspot[]
+}
+
+function emitCanvasEvent(
+  deps: HeimdallToolDeps,
+  action: CanvasEventAction,
+  summary: string,
+  canvas: CanvasSnapshot,
+): void {
+  deps.onCanvasEvent?.({
+    at: new Date().toISOString(),
+    action,
+    summary,
+    canvas: deps.store.get(canvas.id),
+  })
+}
+
+function renderCanvasResult(
+  _args: unknown,
+  value: CanvasMutationResult,
+): { type: 'text'; text: string }[] {
+  if (!value.canvas) {
+    return [{ type: 'text', text: `FAIL ${value.action}: ${value.reason ?? 'canvas unavailable'}.` }]
+  }
+  const nodes = value.canvas.decisionNodes.filter((node) => node.resolution === undefined).length
+  return [
+    {
+      type: 'text',
+      text: `${value.passed ? 'PASS' : 'FAIL'} ${value.action}: canvas ${value.canvas.id} is ${value.canvas.state} (rev ${value.canvas.revision}); ${nodes} unresolved node(s), ${value.canvas.riskHotspots.length} hotspot(s).${value.reason ? ` ${value.reason}` : ''}`,
+    },
+  ]
 }
 
 /**
@@ -15,11 +68,11 @@ export interface AdvanceStageToolDeps {
  * model to interpret prose: missing contract information comes back as a
  * typed `clarification_required` result carrying CCS decision nodes.
  */
-export function createAdvanceStageTool(deps: AdvanceStageToolDeps): ToolDefinition {
+export function createAdvanceStageTool(deps: HeimdallToolDeps): ToolDefinition {
   return defineTool({
     name: 'hermod_advance_stage',
     description:
-      'Advance a Hermod design stage (proposal, sourcing, electrical, mechanical, cross_domain, debug) against its contract. Returns structured gate evidence. When required contract fields are missing, it returns clarification_required with CCS decision nodes instead of a hard error; open a canvas by omitting canvasId.',
+      'Advance a Hermod design stage (proposal, sourcing, electrical, mechanical, cross_domain, debug) against its contract. Returns structured gate evidence. When required contract fields are missing, it returns clarification_required with CCS decision nodes instead of a hard error; open a canvas by omitting canvasId, and omit contract to gate the contract already stored on the canvas.',
     parameters: {
       stage: {
         type: 'string',
@@ -29,9 +82,9 @@ export function createAdvanceStageTool(deps: AdvanceStageToolDeps): ToolDefiniti
       },
       contract: {
         type: 'object',
-        required: true,
         additionalProperties: true,
-        description: 'Structured stage contract. Missing required fields generate decision nodes.',
+        description:
+          'Optional structured contract patch merged into the canvas before gating. Omit to gate the stored contract.',
       },
       canvasId: {
         type: 'string',
@@ -78,6 +131,16 @@ export function createAdvanceStageTool(deps: AdvanceStageToolDeps): ToolDefiniti
                 evidence: { type: 'string', required: true },
                 allowFreeText: { type: 'boolean', required: true },
                 recommendedOptionId: { type: 'string' },
+                resolution: {
+                  type: 'object',
+                  additionalProperties: false,
+                  properties: {
+                    optionId: { type: 'string' },
+                    freeText: { type: 'string' },
+                    fieldValue: { type: 'json' },
+                    resolvedAt: { type: 'string', required: true },
+                  },
+                },
                 options: {
                   type: 'array',
                   required: true,
@@ -147,14 +210,171 @@ export function createAdvanceStageTool(deps: AdvanceStageToolDeps): ToolDefiniti
     },
     async execute(args, exec) {
       exec.signal.throwIfAborted()
-      return runAdvanceStage(
+      const result = runAdvanceStage(
         {
           stage: args.stage,
-          contract: args.contract,
+          ...(args.contract === undefined ? {} : { contract: args.contract }),
           ...(args.canvasId === undefined ? {} : { canvasId: args.canvasId }),
         },
         deps,
       )
+
+      if (result.canvas) {
+        emitCanvasEvent(
+          deps,
+          'advance',
+          result.passed
+            ? `Stage ${result.stage} passed; canvas ${result.canvas.id} is ${result.canvas.state}.`
+            : `Stage ${result.stage} blocked: ${result.blocking.reason}`,
+          deps.store.get(result.canvas.id),
+        )
+      }
+
+      return result
+    },
+  })
+}
+
+export function createGetCanvasTool(deps: HeimdallToolDeps): ToolDefinition {
+  return defineTool({
+    name: 'hermod_get_canvas',
+    description:
+      'Read a Hermod CCS canvas: state, stored contract, decision nodes with resolutions, and severity-sorted risk hotspots.',
+    parameters: {
+      canvasId: { type: 'string', required: true, description: 'Canvas to read.' },
+    },
+    output: {
+      schema: CANVAS_MUTATION_OUTPUT_SCHEMA,
+      render: renderCanvasResult,
+    },
+    async execute(args) {
+      try {
+        const canvas = deps.store.get(args.canvasId)
+        return {
+          passed: true,
+          action: 'canvas',
+          canvas,
+          decisionNodes: canvas.decisionNodes,
+          riskHotspots: sortHotspots(canvas.riskHotspots),
+        }
+      } catch (error) {
+        if (error instanceof CanvasError) {
+          return {
+            passed: false,
+            action: 'canvas-not-found',
+            reason: error.message,
+            decisionNodes: [],
+            riskHotspots: [],
+          }
+        }
+        throw error
+      }
+    },
+  })
+}
+
+export function createResolveDecisionTool(deps: HeimdallToolDeps): ToolDefinition {
+  return defineTool({
+    name: 'hermod_resolve_decision',
+    description:
+      'Record an answer to a CCS decision node. Supply optionId, freeText (the escape hatch), and/or fieldValue; a fieldValue is written back into the canvas contract. Editing an Accepted/Rejected canvas returns it to Draft.',
+    parameters: {
+      canvasId: { type: 'string', required: true },
+      nodeId: { type: 'string', required: true },
+      optionId: { type: 'string', description: 'One of the node options.' },
+      freeText: { type: 'string', description: 'Free-text answer that overrides preset options.' },
+      fieldValue: { type: 'json', description: 'Value to write into the node contract field.' },
+    },
+    output: {
+      schema: CANVAS_MUTATION_OUTPUT_SCHEMA,
+      render: renderCanvasResult,
+    },
+    async execute(args) {
+      try {
+        const { snapshot, node } = deps.store.resolveDecision(args.canvasId, args.nodeId, {
+          ...(args.optionId === undefined ? {} : { optionId: args.optionId }),
+          ...(args.freeText === undefined ? {} : { freeText: args.freeText }),
+          ...(args.fieldValue === undefined ? {} : { fieldValue: args.fieldValue as JsonValue }),
+        })
+        emitCanvasEvent(
+          deps,
+          'decision-resolved',
+          `Decision ${args.nodeId} resolved on canvas ${snapshot.id}.`,
+          snapshot,
+        )
+        return {
+          passed: true,
+          action: 'decision-resolved',
+          canvas: snapshot,
+          decisionNodes: [node],
+          riskHotspots: sortHotspots(snapshot.riskHotspots),
+        }
+      } catch (error) {
+        if (error instanceof CanvasError) {
+          return {
+            passed: false,
+            action: 'decision-rejected',
+            reason: error.message,
+            decisionNodes: [],
+            riskHotspots: [],
+          }
+        }
+        throw error
+      }
+    },
+  })
+}
+
+export function createResolveCanvasTool(deps: HeimdallToolDeps): ToolDefinition {
+  return defineTool({
+    name: 'hermod_resolve_canvas',
+    description:
+      'Accept or reject a Proposed CCS canvas. Only a Proposed canvas can be resolved; the resulting state change is recorded in canvas history for Kvasir.',
+    parameters: {
+      canvasId: { type: 'string', required: true },
+      decision: {
+        type: 'string',
+        required: true,
+        enum: ['accept', 'reject'],
+        description: 'Final review outcome.',
+      },
+    },
+    output: {
+      schema: CANVAS_MUTATION_OUTPUT_SCHEMA,
+      render: renderCanvasResult,
+    },
+    async execute(args) {
+      try {
+        const snapshot =
+          args.decision === 'accept'
+            ? deps.store.accept(args.canvasId)
+            : deps.store.reject(args.canvasId)
+        const action = args.decision === 'accept' ? 'accepted' : 'rejected'
+        emitCanvasEvent(
+          deps,
+          action,
+          `Canvas ${snapshot.id} ${action} at rev ${snapshot.revision}.`,
+          snapshot,
+        )
+        return {
+          passed: true,
+          action,
+          canvas: snapshot,
+          decisionNodes: [],
+          riskHotspots: sortHotspots(snapshot.riskHotspots),
+        }
+      } catch (error) {
+        if (error instanceof CanvasError) {
+          return {
+            passed: false,
+            action: 'canvas-resolution-rejected',
+            reason: error.message,
+            decisionNodes: [],
+            riskHotspots: [],
+          }
+        }
+        throw error
+      }
     },
   })
 }

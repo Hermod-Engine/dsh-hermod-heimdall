@@ -1,16 +1,31 @@
 import Schema from '@deepseek-ai/schemastery'
-import { DEFAULT_STAGE_REQUIREMENTS } from './stages.js'
+import { DEFAULT_IMPACT_RULES, type ImpactRule } from './impacts.js'
+import { DEFAULT_STAGE_REQUIREMENTS, DESIGN_STAGES } from './stages.js'
 
 export interface Config {
   /** Required contract fields per design stage. Keys are stage names. */
   stageRequirements: Record<string, string[]>
   /** Move a validated contract to Proposed automatically. */
   autoPropose: boolean
+  /** Static CCS downstream preview rules; Mimir can replace these later. */
+  impactRules: ImpactRule[]
 }
+
+const ImpactPreviewSchema = Schema.object({
+  executor: Schema.union(['thor', 'magni']).required(),
+  check: Schema.string().required(),
+})
+
+const ImpactRuleSchema = Schema.object({
+  stage: Schema.union(DESIGN_STAGES).required(),
+  field: Schema.string().required(),
+  previews: Schema.array(ImpactPreviewSchema).default([]),
+})
 
 export const Config: Schema<Config> = Schema.object({
   stageRequirements: Schema.dict(Schema.array(Schema.string())).default(
     structuredClone(DEFAULT_STAGE_REQUIREMENTS),
   ),
   autoPropose: Schema.boolean().default(true),
+  impactRules: Schema.array(ImpactRuleSchema).default(structuredClone(DEFAULT_IMPACT_RULES)),
 })

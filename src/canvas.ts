@@ -10,6 +10,14 @@
 import { randomUUID } from 'node:crypto'
 import type { DesignStage } from './stages.js'
 
+export type JsonValue =
+  | null
+  | boolean
+  | number
+  | string
+  | JsonValue[]
+  | { [key: string]: JsonValue }
+
 export const CANVAS_STATES = ['Draft', 'Proposed', 'Accepted', 'Rejected'] as const
 export type CanvasState = (typeof CANVAS_STATES)[number]
 
@@ -37,6 +45,16 @@ export interface DecisionOption {
   downstream: DownstreamImpactPreview[]
 }
 
+/** What the engineer chose in response to a decision node. */
+export interface DecisionResolution {
+  optionId?: string
+  /** Free-text escape hatch; may accompany or replace an option. */
+  freeText?: string
+  /** Value written back into the contract field, when supplied. */
+  fieldValue?: JsonValue
+  resolvedAt: string
+}
+
 export interface DecisionNode {
   id: string
   /** Contract field path this node clarifies, e.g. `powerBudget.peakCurrent`. */
@@ -49,6 +67,7 @@ export interface DecisionNode {
   allowFreeText: boolean
   /** Filled by Mimir once it has S/A-tier history to recommend from. */
   recommendedOptionId?: string
+  resolution?: DecisionResolution
   createdAt: string
 }
 
@@ -67,7 +86,9 @@ export interface RiskHotspot {
 export const CANVAS_HISTORY_REASONS = [
   'created',
   'stage-updated',
+  'contract-updated',
   'decision-updated',
+  'decision-resolved',
   'hotspot-marked',
   'proposed',
   'accepted',
@@ -88,6 +109,8 @@ export interface CanvasSnapshot {
   stage: DesignStage
   state: CanvasState
   revision: number
+  /** Last accepted contract values; decision resolutions write back here. */
+  contract: Record<string, JsonValue>
   decisionNodes: DecisionNode[]
   riskHotspots: RiskHotspot[]
   history: CanvasHistoryEntry[]
@@ -100,7 +123,7 @@ export interface ClarificationDraft {
   title: string
   evidence: string
   options: DecisionOption[]
-  /** Optional hotspot attached to the created decision node. */
+  /** Optional hotspot attached to a newly created decision node. */
   hotspot?: {
     level: RiskLevel
     reason: string
@@ -109,7 +132,10 @@ export interface ClarificationDraft {
 
 export interface ClarificationResult {
   snapshot: CanvasSnapshot
+  /** Nodes for every requested field, including reused unresolved nodes. */
   decisionNodes: DecisionNode[]
+  createdDecisionNodes: DecisionNode[]
+  /** Hotspots created by this call. */
   riskHotspots: RiskHotspot[]
 }
 
@@ -117,6 +143,8 @@ export type CanvasErrorCode =
   | 'CANVAS_NOT_FOUND'
   | 'CANVAS_INVALID_TRANSITION'
   | 'CANVAS_INVALID_STATE'
+  | 'CANVAS_DECISION_NOT_FOUND'
+  | 'CANVAS_DECISION_INVALID'
 
 export class CanvasError extends Error {
   readonly code: CanvasErrorCode
@@ -139,6 +167,48 @@ export function sortHotspots(hotspots: readonly RiskHotspot[]): RiskHotspot[] {
   return [...hotspots].sort((a, b) => RISK_ORDER[a.level] - RISK_ORDER[b.level])
 }
 
+export function isJsonObject(
+  value: JsonValue | undefined,
+): value is { [key: string]: JsonValue } {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+/** Recursively merge a contract patch; arrays and scalars replace. */
+export function mergeContracts(
+  base: Record<string, JsonValue>,
+  patch: Record<string, JsonValue>,
+): Record<string, JsonValue> {
+  const merged: Record<string, JsonValue> = { ...base }
+  for (const [key, value] of Object.entries(patch)) {
+    const current = merged[key]
+    merged[key] =
+      isJsonObject(current) && isJsonObject(value) ? mergeContracts(current, value) : value
+  }
+  return merged
+}
+
+/** Return a new contract with one dot-path field written. */
+export function setContractPath(
+  contract: Record<string, JsonValue>,
+  path: string,
+  value: JsonValue,
+): Record<string, JsonValue> {
+  const segments = path.split('.').filter((segment) => segment.length > 0)
+  if (segments.length === 0) return contract
+
+  const root: Record<string, JsonValue> = { ...contract }
+  let cursor = root
+  for (let index = 0; index < segments.length - 1; index += 1) {
+    const key = segments[index] as string
+    const current = cursor[key]
+    const child: Record<string, JsonValue> = isJsonObject(current) ? { ...current } : {}
+    cursor[key] = child
+    cursor = child
+  }
+  cursor[segments[segments.length - 1] as string] = value
+  return root
+}
+
 export interface CanvasStoreOptions {
   now?: () => string
   newId?: () => string
@@ -146,8 +216,8 @@ export interface CanvasStoreOptions {
 
 /**
  * The canvas store is per plugin instance. It is deliberately in-memory for
- * Milestone 1; persistence belongs to a later milestone and must go through
- * session events so Kvasir can replay it.
+ * this milestone; persistence must later go through session events so Kvasir
+ * can replay it.
  */
 export class CanvasStore {
   readonly #canvases = new Map<string, CanvasSnapshot>()
@@ -197,6 +267,7 @@ export class CanvasStore {
       stage: input.stage,
       state: 'Draft',
       revision: 0,
+      contract: {},
       decisionNodes: [],
       riskHotspots: [],
       history: [{ at, reason: 'created', from: null, to: 'Draft' }],
@@ -207,10 +278,29 @@ export class CanvasStore {
     return clone(snapshot)
   }
 
+  /** Merge a contract patch into the canvas state. */
+  setContract(canvasId: string, patch: Record<string, JsonValue>): CanvasSnapshot {
+    const canvas = this.#require(canvasId)
+    const merged = mergeContracts(canvas.contract, patch)
+    if (JSON.stringify(merged) === JSON.stringify(canvas.contract)) return clone(canvas)
+
+    const at = this.#now()
+    canvas.contract = merged
+    canvas.revision += 1
+    canvas.updatedAt = at
+    canvas.history.push({
+      at,
+      reason: 'contract-updated',
+      from: canvas.state,
+      to: canvas.state,
+    })
+    return clone(canvas)
+  }
+
   /**
-   * Record clarification decision nodes. Editing a canvas that is already
-   * Accepted or Rejected automatically returns it to Draft, so a decision can
-   * never drift away from the design it was accepted with.
+   * Record clarification decision nodes. An existing unresolved node for the
+   * same field is reused instead of duplicated. Editing a canvas that is
+   * Accepted or Rejected automatically returns it to Draft.
    */
   recordClarifications(
     canvasId: string,
@@ -221,6 +311,20 @@ export class CanvasStore {
       return {
         snapshot: clone(canvas),
         decisionNodes: [],
+        createdDecisionNodes: [],
+        riskHotspots: [],
+      }
+    }
+
+    const unresolvedFor = (field: string): DecisionNode | undefined =>
+      canvas.decisionNodes.find((node) => node.field === field && node.resolution === undefined)
+
+    const needsNew = drafts.some((draft) => unresolvedFor(draft.field) === undefined)
+    if (!needsNew) {
+      return {
+        snapshot: clone(canvas),
+        decisionNodes: drafts.map((draft) => clone(unresolvedFor(draft.field) as DecisionNode)),
+        createdDecisionNodes: [],
         riskHotspots: [],
       }
     }
@@ -233,36 +337,42 @@ export class CanvasStore {
     }
 
     const decisionNodes: DecisionNode[] = []
+    const createdDecisionNodes: DecisionNode[] = []
     const riskHotspots: RiskHotspot[] = []
 
     for (const draft of drafts) {
+      const existing = unresolvedFor(draft.field)
+      if (existing) {
+        decisionNodes.push(existing)
+        continue
+      }
+
       const node: DecisionNode = {
         id: `dn_${this.#newId()}`,
         field: draft.field,
         title: draft.title,
         evidence: draft.evidence,
-        options: draft.options.map((option) => ({
-          ...option,
-          downstream: option.downstream.map((preview) => ({ ...preview })),
-        })),
+        options: clone(draft.options),
         allowFreeText: true,
         createdAt: at,
       }
       decisionNodes.push(node)
+      createdDecisionNodes.push(node)
+      canvas.decisionNodes.push(node)
 
       if (draft.hotspot) {
-        riskHotspots.push({
+        const hotspot: RiskHotspot = {
           id: `rh_${this.#newId()}`,
           level: draft.hotspot.level,
           reason: draft.hotspot.reason,
           target: { kind: 'decision-node', nodeId: node.id },
           createdAt: at,
-        })
+        }
+        riskHotspots.push(hotspot)
+        canvas.riskHotspots.push(hotspot)
       }
     }
 
-    canvas.decisionNodes.push(...decisionNodes)
-    canvas.riskHotspots.push(...riskHotspots)
     canvas.history.push({
       at,
       reason: 'decision-updated',
@@ -275,8 +385,73 @@ export class CanvasStore {
     return {
       snapshot: clone(canvas),
       decisionNodes: clone(decisionNodes),
+      createdDecisionNodes: clone(createdDecisionNodes),
       riskHotspots: clone(riskHotspots),
     }
+  }
+
+  /**
+   * Record an engineer's answer to a decision node. A field value is written
+   * back into the canvas contract. Editing an Accepted/Rejected canvas returns
+   * it to Draft so the accepted state always matches the decisions.
+   */
+  resolveDecision(
+    canvasId: string,
+    nodeId: string,
+    input: { optionId?: string; freeText?: string; fieldValue?: JsonValue },
+  ): { snapshot: CanvasSnapshot; node: DecisionNode } {
+    const canvas = this.#require(canvasId)
+    const node = canvas.decisionNodes.find((candidate) => candidate.id === nodeId)
+    if (!node) {
+      throw new CanvasError(
+        'CANVAS_DECISION_NOT_FOUND',
+        `Decision node ${nodeId} does not exist on canvas ${canvasId}.`,
+      )
+    }
+
+    const optionId = input.optionId
+    const freeText = input.freeText?.trim()
+    const hasFieldValue = input.fieldValue !== undefined
+    if (optionId === undefined && (freeText === undefined || freeText.length === 0) && !hasFieldValue) {
+      throw new CanvasError(
+        'CANVAS_DECISION_INVALID',
+        'A decision resolution needs optionId, non-empty freeText, or fieldValue.',
+      )
+    }
+    if (optionId !== undefined && !node.options.some((option) => option.id === optionId)) {
+      throw new CanvasError(
+        'CANVAS_DECISION_INVALID',
+        `Option ${optionId} is not offered by decision node ${nodeId}.`,
+      )
+    }
+
+    const at = this.#now()
+    if (canvas.state === 'Accepted' || canvas.state === 'Rejected') {
+      const from = canvas.state
+      canvas.state = 'Draft'
+      canvas.history.push({ at, reason: 'reopened', from, to: 'Draft' })
+    }
+
+    node.resolution = {
+      ...(optionId === undefined ? {} : { optionId }),
+      ...(freeText === undefined || freeText.length === 0 ? {} : { freeText }),
+      ...(hasFieldValue ? { fieldValue: input.fieldValue as JsonValue } : {}),
+      resolvedAt: at,
+    }
+    if (hasFieldValue) {
+      canvas.contract = setContractPath(canvas.contract, node.field, input.fieldValue as JsonValue)
+    }
+
+    canvas.history.push({
+      at,
+      reason: 'decision-resolved',
+      from: canvas.state,
+      to: canvas.state,
+    })
+    canvas.revision += 1
+    canvas.updatedAt = at
+
+    return { snapshot: clone(canvas), node: clone(node) }
   }
 
   /** Move a validated contract from Draft to Proposed. */

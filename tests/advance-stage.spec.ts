@@ -2,12 +2,14 @@ import { describe, expect, it } from 'vitest'
 import { CanvasStore } from '../src/canvas.js'
 import type { Config } from '../src/config.js'
 import { runAdvanceStage } from '../src/advance-stage.js'
+import { DEFAULT_IMPACT_RULES } from '../src/impacts.js'
 import { DEFAULT_STAGE_REQUIREMENTS } from '../src/stages.js'
 
 function makeConfig(overrides: Partial<Config> = {}): Config {
   return {
     stageRequirements: structuredClone(DEFAULT_STAGE_REQUIREMENTS),
     autoPropose: true,
+    impactRules: structuredClone(DEFAULT_IMPACT_RULES),
     ...overrides,
   }
 }
@@ -70,7 +72,7 @@ describe('runAdvanceStage', () => {
     expect(result.clarificationRequired).toBe(false)
     expect(result.blocking.kind).toBe('none')
     expect(result.canvas?.state).toBe('Proposed')
-    expect(result.canvas?.revision).toBe(1)
+    expect(result.canvas?.revision).toBe(2)
     expect(result.decisionNodes).toHaveLength(0)
   })
 

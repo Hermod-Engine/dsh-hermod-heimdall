@@ -1,0 +1,156 @@
+import type { ValueSchemaSpec } from '@deepseek-ai/dsh-tools'
+import {
+  CANVAS_HISTORY_REASONS,
+  CANVAS_STATES,
+  EXECUTORS,
+  IMPACT_LEVELS,
+  RISK_LEVELS,
+} from './canvas.js'
+import { DESIGN_STAGES } from './stages.js'
+
+export const DECISION_NODE_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    id: { type: 'string', required: true },
+    field: { type: 'string', required: true },
+    title: { type: 'string', required: true },
+    evidence: { type: 'string', required: true },
+    allowFreeText: { type: 'boolean', required: true },
+    recommendedOptionId: { type: 'string' },
+    createdAt: { type: 'string', required: true },
+    resolution: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        optionId: { type: 'string' },
+        freeText: { type: 'string' },
+        fieldValue: { type: 'json' },
+        resolvedAt: { type: 'string', required: true },
+      },
+    },
+    options: {
+      type: 'array',
+      required: true,
+      items: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          id: { type: 'string', required: true },
+          label: { type: 'string', required: true },
+          description: { type: 'string', required: true },
+          cost: { type: 'string', required: true, enum: IMPACT_LEVELS },
+          risk: { type: 'string', required: true, enum: IMPACT_LEVELS },
+          downstream: {
+            type: 'array',
+            required: true,
+            items: {
+              type: 'object',
+              additionalProperties: false,
+              properties: {
+                executor: { type: 'string', required: true, enum: EXECUTORS },
+                check: { type: 'string', required: true },
+              },
+            },
+          },
+        },
+      },
+    },
+  },
+} as const satisfies ValueSchemaSpec
+
+export const RISK_HOTSPOT_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    id: { type: 'string', required: true },
+    level: { type: 'string', required: true, enum: RISK_LEVELS },
+    reason: { type: 'string', required: true },
+    createdAt: { type: 'string', required: true },
+    target: {
+      required: true,
+      oneOf: [
+        {
+          type: 'object',
+          additionalProperties: false,
+          properties: {
+            kind: { type: 'string', required: true, const: 'decision-node' },
+            nodeId: { type: 'string', required: true },
+          },
+        },
+        {
+          type: 'object',
+          additionalProperties: false,
+          properties: {
+            kind: { type: 'string', required: true, const: 'contract-field' },
+            path: { type: 'string', required: true },
+          },
+        },
+      ],
+    },
+  },
+} as const satisfies ValueSchemaSpec
+
+export const CANVAS_SNAPSHOT_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    id: { type: 'string', required: true },
+    stage: { type: 'string', required: true, enum: DESIGN_STAGES },
+    state: { type: 'string', required: true, enum: CANVAS_STATES },
+    revision: { type: 'number', required: true },
+    contract: { type: 'object', required: true, additionalProperties: true },
+    createdAt: { type: 'string', required: true },
+    updatedAt: { type: 'string', required: true },
+    decisionNodes: {
+      type: 'array',
+      required: true,
+      items: DECISION_NODE_SCHEMA,
+    },
+    riskHotspots: {
+      type: 'array',
+      required: true,
+      items: RISK_HOTSPOT_SCHEMA,
+    },
+    history: {
+      type: 'array',
+      required: true,
+      items: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          at: { type: 'string', required: true },
+          reason: { type: 'string', required: true, enum: CANVAS_HISTORY_REASONS },
+          from: {
+            required: true,
+            oneOf: [
+              { type: 'null' },
+              { type: 'string', enum: CANVAS_STATES },
+            ],
+          },
+          to: { type: 'string', required: true, enum: CANVAS_STATES },
+        },
+      },
+    },
+  },
+} as const satisfies ValueSchemaSpec
+
+/** Shared output envelope for canvas inspection and mutation tools. */
+export const CANVAS_MUTATION_OUTPUT_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    passed: { type: 'boolean', required: true },
+    action: { type: 'string', required: true },
+    reason: { type: 'string' },
+    canvas: { ...CANVAS_SNAPSHOT_SCHEMA },
+    decisionNodes: {
+      type: 'array',
+      items: DECISION_NODE_SCHEMA,
+    },
+    riskHotspots: {
+      type: 'array',
+      items: RISK_HOTSPOT_SCHEMA,
+    },
+  },
+} as const satisfies ValueSchemaSpec

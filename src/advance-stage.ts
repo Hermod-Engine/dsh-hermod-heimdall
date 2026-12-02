@@ -5,9 +5,17 @@
  * context. The tool wrapper in `tools.ts` only adapts it to the DSH registry.
  */
 
-import type { CanvasSnapshot, CanvasState, DecisionNode, DecisionOption } from './canvas.js'
+import type {
+  CanvasSnapshot,
+  CanvasState,
+  DecisionNode,
+  DecisionOption,
+  DownstreamImpactPreview,
+  JsonValue,
+} from './canvas.js'
 import type { CanvasStore } from './canvas.js'
 import type { Config } from './config.js'
+import { impactPreviews } from './impacts.js'
 import {
   DESIGN_STAGES,
   isDesignStage,
@@ -32,7 +40,8 @@ export interface EvidenceItem {
 
 export interface AdvanceStageInput {
   stage: string
-  contract: Record<string, unknown>
+  /** Contract patch. Omit to gate the contract already stored on the canvas. */
+  contract?: Record<string, JsonValue>
   canvasId?: string
 }
 
@@ -66,15 +75,22 @@ export interface AdvanceStageDeps {
 }
 
 /** CCS options for a missing contract field. Mimir will rank these later. */
-export function clarificationOptions(field: string): DecisionOption[] {
+export function clarificationOptions(
+  field: string,
+  previews: readonly DownstreamImpactPreview[] = [],
+): DecisionOption[] {
+  const previewText =
+    previews.length === 0
+      ? '不会触发额外执行器校验。'
+      : `将触发：${previews.map((preview) => `${preview.executor}/${preview.check}`).join('、')}。`
   return [
     {
       id: 'manual_supply',
       label: '手工补充',
-      description: `直接填写契约字段 ${field} 的取值，然后重新提交本阶段门禁。成本低，风险低，不会触发额外执行器校验。`,
+      description: `直接填写契约字段 ${field} 的取值，然后重新提交本阶段门禁。成本低，风险低，${previewText}`,
       cost: 'low',
       risk: 'low',
-      downstream: [],
+      downstream: previews.map((preview) => ({ ...preview })),
     },
     {
       id: 'defer_with_risk',
@@ -135,15 +151,28 @@ export function runAdvanceStage(
   }
 
   const stage = input.stage
-  const canvas = store.open({ canvasId: input.canvasId, stage })
-  const required = requirementsForStage(input.stage, config.stageRequirements)
-  const missing = missingContractFields(input.contract, required)
+  let canvas = store.open({ canvasId: input.canvasId, stage })
+  if (input.contract !== undefined) {
+    canvas = store.setContract(canvas.id, input.contract)
+  }
+
+  const required = requirementsForStage(stage, config.stageRequirements)
+  const missing = missingContractFields(canvas.contract, required)
   const present = required.filter((field) => !missing.includes(field))
 
-  const evidence: EvidenceItem[] = present.map((field) => ({
-    kind: 'contract_field',
-    detail: `Required field "${field}" is present.`,
-  }))
+  const evidence: EvidenceItem[] = []
+  if (input.contract !== undefined) {
+    evidence.push({
+      kind: 'contract',
+      detail: `Contract patch merged into canvas ${canvas.id} (rev ${canvas.revision}).`,
+    })
+  }
+  evidence.push(
+    ...present.map((field) => ({
+      kind: 'contract_field',
+      detail: `Required field "${field}" is present.`,
+    })),
+  )
 
   if (missing.length > 0) {
     const result = store.recordClarifications(
@@ -152,7 +181,7 @@ export function runAdvanceStage(
         field,
         title: `补充${STAGE_LABELS[stage]}阶段字段：${field}`,
         evidence: `字段 ${field} 缺失或为空，无法通过 Hermod ${input.stage} 门禁。`,
-        options: clarificationOptions(field),
+        options: clarificationOptions(field, impactPreviews(stage, field, config.impactRules)),
         hotspot: {
           level: 'Warning' as const,
           reason: `契约字段 ${field} 缺失，阻断 ${input.stage} 阶段推进。`,
@@ -163,7 +192,7 @@ export function runAdvanceStage(
     evidence.push(
       {
         kind: 'clarification',
-        detail: `Generated ${result.decisionNodes.length} decision node(s) and ${result.riskHotspots.length} risk hotspot(s).`,
+        detail: `Generated ${result.createdDecisionNodes.length} new decision node(s) and ${result.riskHotspots.length} risk hotspot(s); ${result.decisionNodes.length} node(s) cover the missing fields.`,
       },
       {
         kind: 'canvas_state',

@@ -7,16 +7,30 @@
  */
 
 import type { Context } from '@deepseek-ai/cordis'
+import './events.js'
 import { CanvasStore } from './canvas.js'
 import { Config } from './config.js'
-import { createAdvanceStageTool } from './tools.js'
+import {
+  createAdvanceStageTool,
+  createGetCanvasTool,
+  createResolveCanvasTool,
+  createResolveDecisionTool,
+  type HeimdallToolDeps,
+} from './tools.js'
 
 export const name = 'hermod-heimdall'
 export const inject = ['tools']
 
 export { Config }
 
-export { CanvasError, CanvasStore, sortHotspots } from './canvas.js'
+export {
+  CanvasError,
+  CanvasStore,
+  isJsonObject,
+  mergeContracts,
+  setContractPath,
+  sortHotspots,
+} from './canvas.js'
 export type {
   CanvasHistoryEntry,
   CanvasHistoryReason,
@@ -26,9 +40,11 @@ export type {
   ClarificationResult,
   DecisionNode,
   DecisionOption,
+  DecisionResolution,
   DownstreamImpactPreview,
   ExecutorId,
   ImpactLevel,
+  JsonValue,
   RiskHotspot,
   RiskHotspotTarget,
   RiskLevel,
@@ -46,6 +62,9 @@ export {
 } from './stages.js'
 export type { DesignStage } from './stages.js'
 
+export { DEFAULT_IMPACT_RULES, impactPreviews } from './impacts.js'
+export type { ImpactRule } from './impacts.js'
+
 export { BLOCKING_KINDS, clarificationOptions, runAdvanceStage } from './advance-stage.js'
 export type {
   AdvanceStageDeps,
@@ -58,14 +77,33 @@ export type {
   EvidenceItem,
 } from './advance-stage.js'
 
-export { createAdvanceStageTool } from './tools.js'
-export type { AdvanceStageToolDeps } from './tools.js'
+export { CANVAS_MUTATION_OUTPUT_SCHEMA, CANVAS_SNAPSHOT_SCHEMA } from './schemas.js'
+
+export type { CanvasEventAction, HermodCanvasEvent } from './events.js'
+
+export {
+  createAdvanceStageTool,
+  createGetCanvasTool,
+  createResolveCanvasTool,
+  createResolveDecisionTool,
+} from './tools.js'
+export type { AdvanceStageToolDeps, HeimdallToolDeps } from './tools.js'
 
 export function apply(ctx: Context, config: Config): void {
   const store = new CanvasStore()
-  ctx.tools.register(createAdvanceStageTool({ store, config }))
+  const deps: HeimdallToolDeps = {
+    store,
+    config,
+    onCanvasEvent: (event) => ctx.emit('hermod/canvas-event', event),
+  }
+
+  ctx.tools.register(createAdvanceStageTool(deps))
+  ctx.tools.register(createGetCanvasTool(deps))
+  ctx.tools.register(createResolveDecisionTool(deps))
+  ctx.tools.register(createResolveCanvasTool(deps))
+
   ctx.logger(name).info(
-    'registered hermod_advance_stage (autoPropose=%s, stages=%s)',
+    'registered 4 Hermod gate tools (autoPropose=%s, stages=%s)',
     config.autoPropose,
     Object.keys(config.stageRequirements).join(','),
   )
