@@ -1,3 +1,6 @@
+import { mkdtempSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { CanvasStore } from '../src/canvas.js'
 import type { Config } from '../src/config.js'
@@ -11,6 +14,7 @@ function makeConfig(overrides: Partial<Config> = {}): Config {
     autoPropose: true,
     impactRules: structuredClone(DEFAULT_IMPACT_RULES),
     recommendations: true,
+    canvasPath: join(mkdtempSync(join(tmpdir(), 'heimdall-advance-')), 'canvases.json'),
     ...overrides,
   }
 }

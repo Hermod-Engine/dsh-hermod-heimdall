@@ -1,6 +1,12 @@
+import { join } from 'node:path'
 import Schema from '@deepseek-ai/schemastery'
 import { DEFAULT_IMPACT_RULES, type ImpactRule } from './impacts.js'
 import { DEFAULT_STAGE_REQUIREMENTS, DESIGN_STAGES } from './stages.js'
+
+const DEFAULT_CANVAS_PATH = join(
+  process.env.DSH_HOME ?? '.hermod',
+  'hermod-canvases.json',
+)
 
 export interface Config {
   /** Required contract fields per design stage. Keys are stage names. */
@@ -11,6 +17,8 @@ export interface Config {
   impactRules: ImpactRule[]
   /** Ask the Mimir knowledge service for recommendedOptionId when present. */
   recommendations: boolean
+  /** JSON file backing the canvas store across DSH restarts. */
+  canvasPath: string
 }
 
 const ImpactPreviewSchema = Schema.object({
@@ -31,4 +39,5 @@ export const Config: Schema<Config> = Schema.object({
   autoPropose: Schema.boolean().default(true),
   impactRules: Schema.array(ImpactRuleSchema).default(structuredClone(DEFAULT_IMPACT_RULES)),
   recommendations: Schema.boolean().default(true),
+  canvasPath: Schema.string().default(DEFAULT_CANVAS_PATH),
 })

@@ -12,7 +12,8 @@ Hermod 的编排与门禁插件：维护设计阶段状态机、校验阶段契�
 - 画布状态机：`Draft → Proposed → Accepted / Rejected`；在 `Accepted` / `Rejected` 下修改决策自动打回 `Draft`
 - 风险热点：`Critical / Warning / Info`，按严重程度排序
 - 发布 `hermod/canvas-event` 供 Kvasir 留痕；`DecisionResolution` 可供 Mimir 后续推荐
-- `CanvasStore` 目前是进程内内存实现；跨会话持久化属于后续里程碑
+- `CanvasStore` 默认原子持久化到 `$DSH_HOME/hermod-canvases.json`（无 `DSH_HOME` 时 `.hermod/hermod-canvases.json`），DSH 重启后画布、契约、决策解答、风险热点与历史均可恢复
+- 持久化文件损坏时插件启动日志报错并**禁用本次会话的持久化**，不会覆盖未知数据；单个非法画布条目会被跳过并告警，合法条目照常加载
 
 ## 与 DSH 平台的契约
 
@@ -73,6 +74,38 @@ Heimdall 在生成决策节点后，通过 `ctx.get('hermodKnowledge')` 调用 M
 - Mimir 只返回策展 S/A 与人工批准为 A 的晋升条目，B 级留痕与 P/Rejected 晋升不参与；
 - 写回 `recommendedOptionId`、`recommendationBasis`、`recommendationTier`，并记录 `recommendation-applied` 历史；
 - 服务缺失或调用失败时静默降级，门禁不受影响。
+
+## 画布持久化
+
+文件结构：
+
+```json
+{
+  "version": "hermod-canvases@1",
+  "canvases": [
+    {
+      "id": "cv_...",
+      "stage": "sourcing",
+      "state": "Proposed",
+      "revision": 4,
+      "contract": {},
+      "decisionNodes": [],
+      "riskHotspots": [],
+      "history": []
+    }
+  ]
+}
+```
+
+每次状态变更（创建、契约更新、决策解答、推荐附加、Proposed/Accepted/Rejected、重开）都会以 tmp + rename 原子写盘；写盘失败只告警，门禁继续工作。加载时逐条校验画布结构，避免脏数据进入状态机。
+
+配置：
+
+| 字段 | 默认值 | 说明 |
+|---|---|---|
+| `canvasPath` | `$DSH_HOME/hermod-canvases.json`（无则 `.hermod/hermod-canvases.json`） | 画布持久化文件 |
+
+真实 DSH 两阶段验证：进程 A 创建画布、解答 `powerBudget`、推进到 `Proposed` 后退出；进程 B 仅凭 `canvasPath` 启动即读到同一画布（revision 4、契约与决策解答完整）。
 
 ## 配置补充
 

@@ -8,7 +8,11 @@
  */
 
 import { randomUUID } from 'node:crypto'
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { dirname, resolve } from 'node:path'
 import type { DesignStage } from './stages.js'
+
+const STORE_VERSION = 'hermod-canvases@1'
 
 export type JsonValue =
   | null
@@ -157,6 +161,7 @@ export type CanvasErrorCode =
   | 'CANVAS_INVALID_STATE'
   | 'CANVAS_DECISION_NOT_FOUND'
   | 'CANVAS_DECISION_INVALID'
+  | 'CANVAS_STORE_INVALID'
 
 export class CanvasError extends Error {
   readonly code: CanvasErrorCode
@@ -224,21 +229,95 @@ export function setContractPath(
 export interface CanvasStoreOptions {
   now?: () => string
   newId?: () => string
+  /** JSON file backing the store; absent means in-memory only. */
+  path?: string
+  /** Non-fatal persistence diagnostics (write failures, skipped entries). */
+  warn?: (message: string) => void
 }
 
 /**
- * The canvas store is per plugin instance. It is deliberately in-memory for
- * this milestone; persistence must later go through session events so Kvasir
- * can replay it.
+ * Canvas store with optional atomic JSON persistence. The file is written on
+ * every mutation (tmp + rename) so a crash cannot leave a half-written canvas.
+ * An unreadable file fails loudly at construction; the plugin decides whether
+ * to disable persistence instead of overwriting unknown data.
  */
 export class CanvasStore {
   readonly #canvases = new Map<string, CanvasSnapshot>()
   readonly #now: () => string
   readonly #newId: () => string
+  readonly #path: string | undefined
+  readonly #warn: ((message: string) => void) | undefined
 
   constructor(options: CanvasStoreOptions = {}) {
     this.#now = options.now ?? (() => new Date().toISOString())
     this.#newId = options.newId ?? (() => randomUUID())
+    this.#path = options.path === undefined ? undefined : resolve(options.path)
+    this.#warn = options.warn
+    this.#load()
+  }
+
+  /** Path of the backing file, when persistence is enabled. */
+  get path(): string | undefined {
+    return this.#path
+  }
+
+  #load(): void {
+    if (this.#path === undefined || !existsSync(this.#path)) return
+
+    let raw: unknown
+    try {
+      raw = JSON.parse(readFileSync(this.#path, 'utf8'))
+    } catch (error) {
+      throw new CanvasError(
+        'CANVAS_STORE_INVALID',
+        `Canvas store ${this.#path} is not readable JSON: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      )
+    }
+    if (
+      typeof raw !== 'object' ||
+      raw === null ||
+      !Array.isArray((raw as { canvases?: unknown }).canvases)
+    ) {
+      throw new CanvasError(
+        'CANVAS_STORE_INVALID',
+        `Canvas store ${this.#path} must contain {version, canvases[]}.`,
+      )
+    }
+
+    for (const entry of (raw as { canvases: unknown[] }).canvases) {
+      const snapshot = parseSnapshot(entry)
+      if (snapshot === undefined) {
+        this.#warn?.(`Ignoring an invalid canvas entry in ${this.#path}.`)
+        continue
+      }
+      this.#canvases.set(snapshot.id, snapshot)
+    }
+  }
+
+  #persist(): void {
+    if (this.#path === undefined) return
+    try {
+      mkdirSync(dirname(this.#path), { recursive: true })
+      const tmp = `${this.#path}.tmp`
+      writeFileSync(
+        tmp,
+        `${JSON.stringify(
+          { version: STORE_VERSION, canvases: [...this.#canvases.values()] },
+          null,
+          2,
+        )}\n`,
+        'utf8',
+      )
+      renameSync(tmp, this.#path)
+    } catch (error) {
+      this.#warn?.(
+        `Failed to persist canvases to ${this.#path}: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      )
+    }
   }
 
   has(canvasId: string): boolean {
@@ -269,6 +348,7 @@ export class CanvasStore {
           from: existing.state,
           to: existing.state,
         })
+        this.#persist()
       }
       return clone(existing)
     }
@@ -287,6 +367,7 @@ export class CanvasStore {
       updatedAt: at,
     }
     this.#canvases.set(canvasId, snapshot)
+    this.#persist()
     return clone(snapshot)
   }
 
@@ -306,6 +387,7 @@ export class CanvasStore {
       from: canvas.state,
       to: canvas.state,
     })
+    this.#persist()
     return clone(canvas)
   }
 
@@ -393,6 +475,7 @@ export class CanvasStore {
     })
     canvas.revision += 1
     canvas.updatedAt = at
+    this.#persist()
 
     return {
       snapshot: clone(canvas),
@@ -462,6 +545,7 @@ export class CanvasStore {
     })
     canvas.revision += 1
     canvas.updatedAt = at
+    this.#persist()
 
     return { snapshot: clone(canvas), node: clone(node) }
   }
@@ -503,6 +587,7 @@ export class CanvasStore {
     })
     canvas.revision += 1
     canvas.updatedAt = at
+    this.#persist()
 
     return {
       snapshot: clone(canvas),
@@ -533,6 +618,7 @@ export class CanvasStore {
     canvas.revision += 1
     canvas.updatedAt = at
     canvas.history.push({ at, reason: 'proposed', from: 'Draft', to: 'Proposed' })
+    this.#persist()
     return clone(canvas)
   }
 
@@ -564,6 +650,7 @@ export class CanvasStore {
       from: 'Proposed',
       to: target,
     })
+    this.#persist()
     return clone(canvas)
   }
 
@@ -574,6 +661,136 @@ export class CanvasStore {
     }
     return canvas
   }
+}
+
+function isObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function isCanvasState(value: unknown): value is CanvasState {
+  return typeof value === 'string' && (CANVAS_STATES as readonly string[]).includes(value)
+}
+
+function isRiskLevel(value: unknown): value is RiskLevel {
+  return typeof value === 'string' && (RISK_LEVELS as readonly string[]).includes(value)
+}
+
+function isImpactLevel(value: unknown): value is ImpactLevel {
+  return typeof value === 'string' && (IMPACT_LEVELS as readonly string[]).includes(value)
+}
+
+function isDecisionOption(value: unknown): boolean {
+  if (!isObject(value)) return false
+  return (
+    typeof value.id === 'string' &&
+    typeof value.label === 'string' &&
+    typeof value.description === 'string' &&
+    isImpactLevel(value.cost) &&
+    isImpactLevel(value.risk) &&
+    Array.isArray(value.downstream) &&
+    value.downstream.every(
+      (preview) =>
+        isObject(preview) &&
+        typeof preview.executor === 'string' &&
+        (EXECUTORS as readonly string[]).includes(preview.executor) &&
+        typeof preview.check === 'string',
+    )
+  )
+}
+
+function isDecisionNode(value: unknown): boolean {
+  if (!isObject(value)) return false
+  if (
+    typeof value.id !== 'string' ||
+    typeof value.field !== 'string' ||
+    typeof value.title !== 'string' ||
+    typeof value.evidence !== 'string' ||
+    typeof value.allowFreeText !== 'boolean' ||
+    typeof value.createdAt !== 'string' ||
+    !Array.isArray(value.options) ||
+    !value.options.every(isDecisionOption)
+  ) {
+    return false
+  }
+  if (value.recommendedOptionId !== undefined && typeof value.recommendedOptionId !== 'string') {
+    return false
+  }
+  if (
+    value.recommendationBasis !== undefined &&
+    (!Array.isArray(value.recommendationBasis) ||
+      !value.recommendationBasis.every((item) => typeof item === 'string'))
+  ) {
+    return false
+  }
+  if (value.resolution !== undefined) {
+    if (!isObject(value.resolution) || typeof value.resolution.resolvedAt !== 'string') {
+      return false
+    }
+    if (
+      value.resolution.optionId !== undefined &&
+      typeof value.resolution.optionId !== 'string'
+    ) {
+      return false
+    }
+    if (value.resolution.freeText !== undefined && typeof value.resolution.freeText !== 'string') {
+      return false
+    }
+  }
+  return true
+}
+
+function isRiskHotspot(value: unknown): boolean {
+  if (!isObject(value)) return false
+  if (
+    typeof value.id !== 'string' ||
+    !isRiskLevel(value.level) ||
+    typeof value.reason !== 'string' ||
+    typeof value.createdAt !== 'string' ||
+    !isObject(value.target)
+  ) {
+    return false
+  }
+  const target = value.target
+  if (target.kind === 'decision-node') return typeof target.nodeId === 'string'
+  if (target.kind === 'contract-field') return typeof target.path === 'string'
+  return false
+}
+
+function isHistoryEntry(value: unknown): boolean {
+  if (!isObject(value)) return false
+  return (
+    typeof value.at === 'string' &&
+    typeof value.reason === 'string' &&
+    (CANVAS_HISTORY_REASONS as readonly string[]).includes(value.reason) &&
+    (value.from === null || isCanvasState(value.from)) &&
+    isCanvasState(value.to)
+  )
+}
+
+function parseSnapshot(raw: unknown): CanvasSnapshot | undefined {
+  if (!isObject(raw)) return undefined
+  if (
+    typeof raw.id !== 'string' ||
+    typeof raw.stage !== 'string' ||
+    !isCanvasState(raw.state) ||
+    typeof raw.revision !== 'number' ||
+    !isObject(raw.contract) ||
+    !Array.isArray(raw.decisionNodes) ||
+    !Array.isArray(raw.riskHotspots) ||
+    !Array.isArray(raw.history) ||
+    typeof raw.createdAt !== 'string' ||
+    typeof raw.updatedAt !== 'string'
+  ) {
+    return undefined
+  }
+  if (
+    !raw.decisionNodes.every(isDecisionNode) ||
+    !raw.riskHotspots.every(isRiskHotspot) ||
+    !raw.history.every(isHistoryEntry)
+  ) {
+    return undefined
+  }
+  return raw as unknown as CanvasSnapshot
 }
 
 function clone<T>(value: T): T {

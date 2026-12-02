@@ -1,3 +1,6 @@
+import { mkdtempSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import type { Context } from '@deepseek-ai/cordis'
 import type { ToolDefinition, ToolRunContext } from '@deepseek-ai/dsh-tools'
@@ -11,6 +14,7 @@ const CONFIG: Config = {
   autoPropose: true,
   impactRules: structuredClone(DEFAULT_IMPACT_RULES),
   recommendations: true,
+  canvasPath: join(mkdtempSync(join(tmpdir(), 'heimdall-register-')), 'canvases.json'),
 }
 
 function registerWithFakeContext(): ToolDefinition[] {

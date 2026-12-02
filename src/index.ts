@@ -103,7 +103,21 @@ export {
 export type { AdvanceStageToolDeps, HeimdallToolDeps } from './tools.js'
 
 export function apply(ctx: Context, config: Config): void {
-  const store = new CanvasStore()
+  const logger = ctx.logger(name)
+  const warn = (message: string): void => {
+    logger.warn(message)
+  }
+  let store: CanvasStore
+  try {
+    store = new CanvasStore({ path: config.canvasPath, warn })
+  } catch (error) {
+    logger.error(
+      'canvas persistence disabled for this session; %s',
+      error instanceof Error ? error.message : String(error),
+    )
+    store = new CanvasStore({ warn })
+  }
+  logger.info('canvas store path=%s', store.path ?? 'memory-only')
   const deps: HeimdallToolDeps = {
     store,
     config,
