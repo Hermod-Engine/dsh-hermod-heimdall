@@ -6,6 +6,10 @@ import type { Config } from '../src/config.js'
 import { apply } from '../src/index.js'
 import type { HermodCanvasEvent } from '../src/events.js'
 import { DEFAULT_IMPACT_RULES } from '../src/impacts.js'
+import type {
+  RecommendationRequest,
+  RecommendationResult,
+} from '../src/recommendation.js'
 import { DEFAULT_STAGE_REQUIREMENTS } from '../src/stages.js'
 
 interface AdvanceResult {
@@ -15,6 +19,9 @@ interface AdvanceResult {
   decisionNodes: {
     id: string
     field: string
+    recommendedOptionId?: string
+    recommendationTier?: string
+    recommendationBasis?: string[]
     options: { id: string; downstream: { executor: string; check: string }[] }[]
   }[]
 }
@@ -32,14 +39,25 @@ function makeConfig(overrides: Partial<Config> = {}): Config {
     stageRequirements: structuredClone(DEFAULT_STAGE_REQUIREMENTS),
     autoPropose: true,
     impactRules: structuredClone(DEFAULT_IMPACT_RULES),
+    recommendations: true,
     ...overrides,
   }
 }
 
-function setup(overrides: Partial<Config> = {}) {
+function setup(
+  overrides: Partial<Config> = {},
+  knowledge?: {
+    recommend(
+      request: RecommendationRequest,
+    ): Promise<RecommendationResult | undefined>
+  },
+) {
   const tools = new Map<string, ToolDefinition>()
   const events: HermodCanvasEvent[] = []
   const ctx = {
+    get(name: string) {
+      return name === 'hermodKnowledge' ? knowledge : undefined
+    },
     tools: {
       register(definition: ToolDefinition) {
         tools.set(definition.name, definition)
@@ -174,6 +192,36 @@ describe('CCS canvas integration', () => {
     const canvas = await call<CanvasResult>(tools, 'hermod_get_canvas', { canvasId })
     expect(canvas.canvas?.decisionNodes).toHaveLength(2)
     expect(canvas.canvas?.revision).toBe(1)
+  })
+
+  it('fills recommendedOptionId from the Mimir knowledge service', async () => {
+    const { tools } = setup(
+      {},
+      {
+        async recommend(request) {
+          if (request.field !== 'powerBudget') return undefined
+          return {
+            recommendedOptionId: 'manual_supply',
+            confidence: 'high',
+            tier: 'A',
+            basis: ['Power budget must be explicit before Thor checks.'],
+            libraryVersion: 'mimir-seed@0.1.0',
+          }
+        },
+      },
+    )
+
+    const result = await call<AdvanceResult>(tools, 'hermod_advance_stage', {
+      stage: 'sourcing',
+      contract: {},
+    })
+    const node = result.decisionNodes.find((entry) => entry.field === 'powerBudget')
+
+    expect(node?.recommendedOptionId).toBe('manual_supply')
+    expect(node?.recommendationTier).toBe('A')
+    expect(node?.recommendationBasis).toEqual([
+      'Power budget must be explicit before Thor checks.',
+    ])
   })
 
   it('rejects an invalid option and unknown canvases as structured results', async () => {

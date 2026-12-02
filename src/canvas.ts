@@ -67,8 +67,19 @@ export interface DecisionNode {
   allowFreeText: boolean
   /** Filled by Mimir once it has S/A-tier history to recommend from. */
   recommendedOptionId?: string
+  recommendationBasis?: string[]
+  recommendationTier?: 'S' | 'A'
   resolution?: DecisionResolution
   createdAt: string
+}
+
+/** One recommendation ready to attach to a decision node. */
+export interface AppliedRecommendation {
+  nodeId: string
+  optionId: string
+  confidence: 'low' | 'medium' | 'high'
+  basis: string[]
+  tier: 'S' | 'A'
 }
 
 export type RiskHotspotTarget =
@@ -89,6 +100,7 @@ export const CANVAS_HISTORY_REASONS = [
   'contract-updated',
   'decision-updated',
   'decision-resolved',
+  'recommendation-applied',
   'hotspot-marked',
   'proposed',
   'accepted',
@@ -452,6 +464,51 @@ export class CanvasStore {
     canvas.updatedAt = at
 
     return { snapshot: clone(canvas), node: clone(node) }
+  }
+
+  /**
+   * Attach Mimir recommendations to unresolved decision nodes. Options that
+   * the node does not offer are ignored. This is an enrichment, never a gate.
+   */
+  applyRecommendations(
+    canvasId: string,
+    recommendations: readonly AppliedRecommendation[],
+  ): { snapshot: CanvasSnapshot; appliedCount: number; decisionNodes: DecisionNode[] } {
+    const canvas = this.#require(canvasId)
+    const applied: DecisionNode[] = []
+
+    for (const recommendation of recommendations) {
+      const node = canvas.decisionNodes.find(
+        (candidate) =>
+          candidate.id === recommendation.nodeId && candidate.resolution === undefined,
+      )
+      if (!node) continue
+      if (!node.options.some((option) => option.id === recommendation.optionId)) continue
+      node.recommendedOptionId = recommendation.optionId
+      node.recommendationBasis = [...recommendation.basis]
+      node.recommendationTier = recommendation.tier
+      applied.push(node)
+    }
+
+    if (applied.length === 0) {
+      return { snapshot: clone(canvas), appliedCount: 0, decisionNodes: [] }
+    }
+
+    const at = this.#now()
+    canvas.history.push({
+      at,
+      reason: 'recommendation-applied',
+      from: canvas.state,
+      to: canvas.state,
+    })
+    canvas.revision += 1
+    canvas.updatedAt = at
+
+    return {
+      snapshot: clone(canvas),
+      appliedCount: applied.length,
+      decisionNodes: clone(applied),
+    }
   }
 
   /** Move a validated contract from Draft to Proposed. */

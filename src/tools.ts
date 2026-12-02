@@ -1,6 +1,7 @@
 import { defineTool, type ToolDefinition } from '@deepseek-ai/dsh-tools'
 import { CanvasError, sortHotspots } from './canvas.js'
 import type {
+  AppliedRecommendation,
   CanvasSnapshot,
   DecisionNode,
   JsonValue,
@@ -8,7 +9,13 @@ import type {
 } from './canvas.js'
 import type { CanvasEventAction, HermodCanvasEvent } from './events.js'
 import type { Config } from './config.js'
-import { BLOCKING_KINDS, runAdvanceStage } from './advance-stage.js'
+import {
+  BLOCKING_KINDS,
+  runAdvanceStage,
+  toCanvasView,
+  toDecisionNodeView,
+} from './advance-stage.js'
+import type { RecommendationRequest, RecommendationResult } from './recommendation.js'
 import { CANVAS_STATES, EXECUTORS, IMPACT_LEVELS } from './canvas.js'
 import { CANVAS_MUTATION_OUTPUT_SCHEMA } from './schemas.js'
 import { DESIGN_STAGES } from './stages.js'
@@ -19,6 +26,8 @@ export interface HeimdallToolDeps {
   config: Config
   /** Kvasir listens on `hermod/canvas-event`; absent in unit tests. */
   onCanvasEvent?: (event: HermodCanvasEvent) => void
+  /** Mimir's hermodKnowledge service; absent when Mimir is not mounted. */
+  recommend?: (request: RecommendationRequest) => Promise<RecommendationResult | undefined>
 }
 
 /** @deprecated Use HeimdallToolDeps. */
@@ -131,6 +140,8 @@ export function createAdvanceStageTool(deps: HeimdallToolDeps): ToolDefinition {
                 evidence: { type: 'string', required: true },
                 allowFreeText: { type: 'boolean', required: true },
                 recommendedOptionId: { type: 'string' },
+                recommendationBasis: { type: 'array', items: { type: 'string' } },
+                recommendationTier: { type: 'string', enum: ['S', 'A'] },
                 resolution: {
                   type: 'object',
                   additionalProperties: false,
@@ -210,7 +221,7 @@ export function createAdvanceStageTool(deps: HeimdallToolDeps): ToolDefinition {
     },
     async execute(args, exec) {
       exec.signal.throwIfAborted()
-      const result = runAdvanceStage(
+      let result = runAdvanceStage(
         {
           stage: args.stage,
           ...(args.contract === undefined ? {} : { contract: args.contract }),
@@ -218,6 +229,65 @@ export function createAdvanceStageTool(deps: HeimdallToolDeps): ToolDefinition {
         },
         deps,
       )
+
+      const recommend = deps.recommend
+      if (
+        deps.config.recommendations &&
+        recommend !== undefined &&
+        result.clarificationRequired &&
+        result.canvas !== undefined
+      ) {
+        const canvasId = result.canvas.id
+        const recommendations = (
+          await Promise.all(
+            result.decisionNodes.map(async (node) => {
+              try {
+                const recommendation = await recommend({
+                  stage: result.stage,
+                  field: node.field,
+                  evidence: node.evidence,
+                  options: node.options.map((option) => ({
+                    id: option.id,
+                    label: option.label,
+                  })),
+                })
+                if (!recommendation?.recommendedOptionId) return undefined
+                return {
+                  nodeId: node.id,
+                  optionId: recommendation.recommendedOptionId,
+                  confidence: recommendation.confidence,
+                  basis: recommendation.basis,
+                  tier: recommendation.tier,
+                }
+              } catch {
+                // Mimir is advisory; a failure never blocks the gate.
+                return undefined
+              }
+            }),
+          )
+        ).filter((entry): entry is AppliedRecommendation => entry !== undefined)
+
+        if (recommendations.length > 0) {
+          const applied = deps.store.applyRecommendations(canvasId, recommendations)
+          if (applied.appliedCount > 0) {
+            result = {
+              ...result,
+              canvas: toCanvasView(applied.snapshot),
+              decisionNodes: result.decisionNodes.map((view) => {
+                const updated = applied.decisionNodes.find((node) => node.id === view.id)
+                return updated ? toDecisionNodeView(updated) : view
+              }),
+              evidence: [
+                ...result.evidence,
+                {
+                  kind: 'recommendation',
+                  detail: `Applied ${applied.appliedCount} Mimir recommendation(s).`,
+                },
+              ],
+            }
+          }
+        }
+      }
 
       if (result.canvas) {
         emitCanvasEvent(

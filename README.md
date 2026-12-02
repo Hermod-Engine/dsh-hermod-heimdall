@@ -8,6 +8,7 @@ Hermod 的编排与门禁插件：维护设计阶段状态机、校验阶段契�
 - 4 个工具：`hermod_advance_stage`、`hermod_get_canvas`、`hermod_resolve_decision`、`hermod_resolve_canvas`
 - 画布持久化当前契约：决策解答可把 `fieldValue` 写回契约，后续门禁可省略 `contract` 直接校验画布
 - CCS 下游影响预览：决策选项携带 `thor` / `magni` 将触发的校验项
+- Mimir 推荐：决策节点自动带 `recommendedOptionId` / `recommendationBasis` / `recommendationTier`（仅 S/A 知识）
 - 画布状态机：`Draft → Proposed → Accepted / Rejected`；在 `Accepted` / `Rejected` 下修改决策自动打回 `Draft`
 - 风险热点：`Critical / Warning / Info`，按严重程度排序
 - 发布 `hermod/canvas-event` 供 Kvasir 留痕；`DecisionResolution` 可供 Mimir 后续推荐
@@ -48,7 +49,7 @@ interface CanvasSnapshot {
 }
 ```
 
-- **决策节点**：证据摘要、2-4 个选项、每个选项的成本/风险/下游影响、强制自由文本逃生舱、可选 `recommendedOptionId`（Mimir 后续填充）、可选 `resolution`。
+- **决策节点**：证据摘要、2-4 个选项、每个选项的成本/风险/下游影响、强制自由文本逃生舱、可选 `recommendedOptionId` / `recommendationBasis` / `recommendationTier`（由 Mimir 填充）、可选 `resolution`。
 - **状态机**：任何在 `Accepted` / `Rejected` 状态下的决策编辑都会自动打回 `Draft`，并在 `history` 中记录 `reopened`。
 - **契约写回**：`hermod_resolve_decision` 提供 `fieldValue` 时，用点路径写回 `contract`；下一次 `hermod_advance_stage` 可省略 `contract`。
 - **去重**：同一字段重复门禁不会重复生成未解决的决策节点。
@@ -62,7 +63,20 @@ interface CanvasSnapshot {
 - `electrical.netlist` → `thor/thor_export_step`
 - `mechanical.enclosure` / `mounting` → `magni/magni_interference_check`
 
-默认规则见 `src/impacts.ts`，可通过配置 `impactRules` 覆盖。Mimir 后续可用历史数据增强推荐。
+默认规则见 `src/impacts.ts`，可通过配置 `impactRules` 覆盖。
+
+## Mimir 推荐
+
+Heimdall 在生成决策节点后，通过 `ctx.get('hermodKnowledge')` 调用 Mimir 服务：
+
+- 请求只包含 `stage`、`field`、`evidence` 与候选选项；
+- Mimir 只返回 S/A 策展知识的推荐，B 级留痕不参与；
+- 写回 `recommendedOptionId`、`recommendationBasis`、`recommendationTier`，并记录 `recommendation-applied` 历史；
+- 服务缺失或调用失败时静默降级，门禁不受影响。
+
+## 配置补充
+
+`recommendations: true` 控制是否调用 Mimir；默认开启。
 
 ## 事件
 
@@ -95,7 +109,7 @@ pnpm test
 pnpm build
 ```
 
-测试覆盖：状态机、契约写回、决策解答、接受/拒绝、重复门禁去重、下游预览、事件发布、真实 `defineTool` 执行链路。
+测试覆盖：状态机、契约写回、决策解答、接受/拒绝、重复门禁去重、下游预览、Mimir 推荐写回、事件发布、真实 `defineTool` 执行链路。
 
 ## 本地挂载到 DSH
 

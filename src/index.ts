@@ -17,6 +17,10 @@ import {
   createResolveDecisionTool,
   type HeimdallToolDeps,
 } from './tools.js'
+import {
+  KNOWLEDGE_SERVICE,
+  type KnowledgeService,
+} from './recommendation.js'
 
 export const name = 'hermod-heimdall'
 export const inject = ['tools']
@@ -81,6 +85,15 @@ export { CANVAS_MUTATION_OUTPUT_SCHEMA, CANVAS_SNAPSHOT_SCHEMA } from './schemas
 
 export type { CanvasEventAction, HermodCanvasEvent } from './events.js'
 
+export { KNOWLEDGE_SERVICE } from './recommendation.js'
+export type {
+  KnowledgeService,
+  RecommendationConfidence,
+  RecommendationOptionRef,
+  RecommendationRequest,
+  RecommendationResult,
+} from './recommendation.js'
+
 export {
   createAdvanceStageTool,
   createGetCanvasTool,
@@ -95,6 +108,11 @@ export function apply(ctx: Context, config: Config): void {
     store,
     config,
     onCanvasEvent: (event) => ctx.emit('hermod/canvas-event', event),
+    recommend: async (request) => {
+      const knowledge = ctx.get(KNOWLEDGE_SERVICE) as Partial<KnowledgeService> | undefined
+      if (typeof knowledge?.recommend !== 'function') return undefined
+      return await knowledge.recommend(request)
+    },
   }
 
   ctx.tools.register(createAdvanceStageTool(deps))
@@ -103,8 +121,9 @@ export function apply(ctx: Context, config: Config): void {
   ctx.tools.register(createResolveCanvasTool(deps))
 
   ctx.logger(name).info(
-    'registered 4 Hermod gate tools (autoPropose=%s, stages=%s)',
+    'registered 4 Hermod gate tools (autoPropose=%s, recommendations=%s, stages=%s)',
     config.autoPropose,
+    config.recommendations,
     Object.keys(config.stageRequirements).join(','),
   )
 }

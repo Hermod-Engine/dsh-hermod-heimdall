@@ -10,6 +10,7 @@ function makeConfig(overrides: Partial<Config> = {}): Config {
     stageRequirements: structuredClone(DEFAULT_STAGE_REQUIREMENTS),
     autoPropose: true,
     impactRules: structuredClone(DEFAULT_IMPACT_RULES),
+    recommendations: true,
     ...overrides,
   }
 }

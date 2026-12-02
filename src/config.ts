@@ -9,6 +9,8 @@ export interface Config {
   autoPropose: boolean
   /** Static CCS downstream preview rules; Mimir can replace these later. */
   impactRules: ImpactRule[]
+  /** Ask the Mimir knowledge service for recommendedOptionId when present. */
+  recommendations: boolean
 }
 
 const ImpactPreviewSchema = Schema.object({
@@ -28,4 +30,5 @@ export const Config: Schema<Config> = Schema.object({
   ),
   autoPropose: Schema.boolean().default(true),
   impactRules: Schema.array(ImpactRuleSchema).default(structuredClone(DEFAULT_IMPACT_RULES)),
+  recommendations: Schema.boolean().default(true),
 })

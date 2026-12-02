@@ -103,7 +103,7 @@ export function clarificationOptions(
   ]
 }
 
-function canvasView(snapshot: CanvasSnapshot): CanvasView {
+export function toCanvasView(snapshot: CanvasSnapshot): CanvasView {
   return {
     id: snapshot.id,
     state: snapshot.state,
@@ -111,7 +111,7 @@ function canvasView(snapshot: CanvasSnapshot): CanvasView {
   }
 }
 
-function nodeView(node: DecisionNode): DecisionNodeView {
+export function toDecisionNodeView(node: DecisionNode): DecisionNodeView {
   const { createdAt: _createdAt, ...view } = node
   return view
 }
@@ -204,13 +204,13 @@ export function runAdvanceStage(
       passed: false,
       stage: input.stage,
       clarificationRequired: true,
-      canvas: canvasView(result.snapshot),
+      canvas: toCanvasView(result.snapshot),
       blocking: {
         kind: 'clarification_required',
         reason: `Missing required contract field(s) for ${input.stage}: ${missing.join(', ')}.`,
         missingFields: missing,
       },
-      decisionNodes: result.decisionNodes.map(nodeView),
+      decisionNodes: result.decisionNodes.map(toDecisionNodeView),
       evidence,
     }
   }
@@ -233,7 +233,7 @@ export function runAdvanceStage(
     passed: true,
     stage: input.stage,
     clarificationRequired: false,
-    canvas: canvasView(snapshot),
+    canvas: toCanvasView(snapshot),
     blocking: {
       kind: 'none',
       reason: `Contract satisfies the ${input.stage} stage requirements.`,

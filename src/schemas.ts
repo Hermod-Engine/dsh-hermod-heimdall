@@ -18,6 +18,8 @@ export const DECISION_NODE_SCHEMA = {
     evidence: { type: 'string', required: true },
     allowFreeText: { type: 'boolean', required: true },
     recommendedOptionId: { type: 'string' },
+    recommendationBasis: { type: 'array', items: { type: 'string' } },
+    recommendationTier: { type: 'string', enum: ['S', 'A'] },
     createdAt: { type: 'string', required: true },
     resolution: {
       type: 'object',
