@@ -8,7 +8,7 @@ import type { CanvasSnapshot } from '../src/canvas.js'
 import type { Config } from '../src/config.js'
 import { apply } from '../src/index.js'
 import type { HermodCanvasEvent } from '../src/events.js'
-import { DEFAULT_IMPACT_RULES } from '../src/impacts.js'
+import { DEFAULT_IMPACT_RULES, DEFAULT_MODULE_IMPACT_RULES } from '../src/impacts.js'
 import type {
   RecommendationRequest,
   RecommendationResult,
@@ -25,6 +25,13 @@ interface AdvanceResult {
     recommendedOptionId?: string
     recommendationTier?: string
     recommendationBasis?: string[]
+    recommendation?: {
+      optionId: string
+      tier: string
+      confidence: string
+      basis: string[]
+      downstream: { executor: string; check: string }[]
+    }
     options: { id: string; downstream: { executor: string; check: string }[] }[]
   }[]
 }
@@ -42,6 +49,7 @@ function makeConfig(overrides: Partial<Config> = {}): Config {
     stageRequirements: structuredClone(DEFAULT_STAGE_REQUIREMENTS),
     autoPropose: true,
     impactRules: structuredClone(DEFAULT_IMPACT_RULES),
+    moduleImpactRules: structuredClone(DEFAULT_MODULE_IMPACT_RULES),
     recommendations: true,
     canvasPath: join(mkdtempSync(join(tmpdir(), 'heimdall-ccs-')), 'canvases.json'),
     stageEvidence: {},
@@ -75,6 +83,15 @@ function setup(
       info() {},
       debug() {},
     }),
+    provide() {
+      return () => {}
+    },
+    effect(setupEffect: () => () => void) {
+      return setupEffect()
+    },
+    inject() {
+      return () => {}
+    },
     emit(eventName: string, event: HermodCanvasEvent) {
       if (eventName === 'hermod/canvas-event') events.push(event)
     },
@@ -227,6 +244,15 @@ describe('CCS canvas integration', () => {
     expect(node?.recommendationBasis).toEqual([
       'Power budget must be explicit before Thor checks.',
     ])
+    expect(node?.recommendation).toMatchObject({
+      optionId: 'manual_supply',
+      tier: 'A',
+      confidence: 'high',
+      basis: ['Power budget must be explicit before Thor checks.'],
+    })
+    expect(node?.recommendation?.downstream).toEqual(
+      node?.options.find((option) => option.id === 'manual_supply')?.downstream,
+    )
   })
 
   it('rejects an invalid option and unknown canvases as structured results', async () => {

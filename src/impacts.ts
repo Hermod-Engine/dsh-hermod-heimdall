@@ -65,3 +65,72 @@ export function impactPreviews(
     .filter((rule) => rule.stage === stage && rule.field === field)
     .flatMap((rule) => rule.previews.map((preview) => ({ ...preview })))
 }
+
+/**
+ * Drag-and-drop preview rules: placing a module kind on a slot is a design
+ * decision, so the canvas must show which executor checks it will trigger.
+ */
+export interface ModuleImpactRule {
+  kind: string
+  previews: DownstreamImpactPreview[]
+}
+
+export const DEFAULT_MODULE_IMPACT_RULES: ModuleImpactRule[] = [
+  {
+    kind: 'mcu',
+    previews: [
+      { executor: 'thor', check: 'thor_lint_bom' },
+      { executor: 'thor', check: 'thor_export_step' },
+      { executor: 'magni', check: 'magni_interference_check' },
+    ],
+  },
+  {
+    kind: 'power',
+    previews: [
+      { executor: 'thor', check: 'thor_check_environment' },
+      { executor: 'thor', check: 'thor_export_step' },
+      { executor: 'magni', check: 'magni_interference_check' },
+    ],
+  },
+  {
+    kind: 'usb',
+    previews: [
+      { executor: 'thor', check: 'thor_export_step' },
+      { executor: 'magni', check: 'magni_interference_check' },
+    ],
+  },
+  {
+    kind: 'sensor',
+    previews: [
+      { executor: 'thor', check: 'thor_lint_bom' },
+      { executor: 'magni', check: 'magni_interference_check' },
+    ],
+  },
+  {
+    kind: 'storage',
+    previews: [
+      { executor: 'thor', check: 'thor_export_step' },
+      { executor: 'magni', check: 'magni_interference_check' },
+    ],
+  },
+]
+
+/** What Heimdall will check after a module is dropped. */
+export interface ModuleImpactPreview {
+  kind: string
+  /** False when the kind has no configured rule (yet). */
+  known: boolean
+  previews: DownstreamImpactPreview[]
+}
+
+export function moduleImpactPreview(
+  kind: string,
+  rules: readonly ModuleImpactRule[],
+): ModuleImpactPreview {
+  const matched = rules.filter((rule) => rule.kind === kind)
+  return {
+    kind,
+    known: matched.length > 0,
+    previews: matched.flatMap((rule) => rule.previews.map((preview) => ({ ...preview }))),
+  }
+}

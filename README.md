@@ -2,13 +2,13 @@
 
 Hermod 的编排与门禁插件：维护设计阶段状态机、校验阶段契约、生成 CCS 决策节点，并维护画布状态。它不包含任何电子或机械设计逻辑。
 
-## 当前状态（Milestone 7）
+## 当前状态（Milestone 9-P1）
 
 - DSH/Cordis 插件骨架：`name = 'hermod-heimdall'`，`inject = ['tools']`
-- 4 个工具：`hermod_advance_stage`、`hermod_get_canvas`、`hermod_resolve_decision`、`hermod_resolve_canvas`
+- 5 个工具：`hermod_advance_stage`、`hermod_get_canvas`、`hermod_resolve_decision`、`hermod_resolve_canvas`、`hermod_revise_proposal`
 - 画布持久化当前契约：决策解答可把 `fieldValue` 写回契约，后续门禁可省略 `contract` 直接校验画布
 - CCS 下游影响预览：决策选项携带 `thor` / `magni` 将触发的校验项
-- Mimir 推荐：决策节点自动带 `recommendedOptionId` / `recommendationBasis` / `recommendationTier`（策展 S/A + 人工批准的 A 级晋升；P/Rejected 不参与）
+- Mimir 推荐：决策节点自动带 `recommendation{optionId,tier,confidence,basis,downstream}`，并保留 `recommendedOptionId` / `recommendationBasis` / `recommendationTier` 兼容字段（策展 S/A + 人工批准的 A 级晋升；P/Rejected 不参与）
 - 画布状态机：`Draft → Proposed → Accepted / Rejected`；在 `Accepted` / `Rejected` 下修改决策自动打回 `Draft`
 - 风险热点：`Critical / Warning / Info`，按严重程度排序
 - 发布 `hermod/canvas-event` 供 Kvasir 留痕；`DecisionResolution` 可供 Mimir 后续推荐
@@ -34,6 +34,7 @@ DSH 插件是 Cordis 插件（`apply(ctx, config)`），模型可见工具用 `c
 | `hermod_get_canvas` | 读取画布：状态、契约、决策节点、解答、风险热点 |
 | `hermod_resolve_decision` | 记录工程师选择：`optionId` / `freeText` / `fieldValue`，可写回契约 |
 | `hermod_resolve_canvas` | 对 `Proposed` 画布执行 `accept` / `reject` |
+| `hermod_revise_proposal` | 应用结构化提案 patch，返回变更字段清单；自动打回 `Draft` |
 
 ## 画布模型
 
@@ -44,6 +45,7 @@ interface CanvasSnapshot {
   state: 'Draft' | 'Proposed' | 'Accepted' | 'Rejected'
   revision: number
   contract: Record<string, JsonValue>
+  graph: { slots: CanvasSlot[]; modules: CanvasModule[] }
   decisionNodes: DecisionNode[]
   riskHotspots: RiskHotspot[]
   history: CanvasHistoryEntry[]
@@ -52,10 +54,23 @@ interface CanvasSnapshot {
 }
 ```
 
-- **决策节点**：证据摘要、2-4 个选项、每个选项的成本/风险/下游影响、强制自由文本逃生舱、可选 `recommendedOptionId` / `recommendationBasis` / `recommendationTier`（由 Mimir 填充）、可选 `resolution`。
+- **决策节点**：证据摘要、2-4 个选项、每个选项的成本/风险/下游影响、强制自由文本逃生舱、可选结构化推荐载荷 `recommendation{optionId,tier,confidence,basis,downstream}`（由 Mimir 填充，旧字段保留兼容）、可选 `resolution`。
 - **状态机**：任何在 `Accepted` / `Rejected` 状态下的决策编辑都会自动打回 `Draft`，并在 `history` 中记录 `reopened`。
 - **契约写回**：`hermod_resolve_decision` 提供 `fieldValue` 时，用点路径写回 `contract`；下一次 `hermod_advance_stage` 可省略 `contract`。
 - **去重**：同一字段重复门禁不会重复生成未解决的决策节点。
+- **设计图**：`graph` 保存槽位与已放置模块；拖放模块、应用修订都会 `revision + 1` 并把 `Accepted` / `Rejected` 打回 `Draft`。每个写操作接受可选的 `expectedRevision`，版本不一致返回 `CANVAS_REVISION_CONFLICT`。
+- **修订 diff**：`revise` 在合并契约后返回 `changes[{path,before,after}]`，供 UI 展示变更后再重新校验。
+
+## 画布服务与 Web RPC
+
+Heimdall 通过 `ctx.provide('hermodCanvas', ...)` 暴露 `HermodCanvasService`，并在 `webServer` 与 `connection` 都就绪时注册认证路由 `/hermod/*`：
+
+- 鉴权复用 `ctx.connection.admit()`：浏览器必须持有登录 token 交换出的 Cookie，未认证请求在进入画布逻辑前返回 401/403。
+- 协议是 DSH 的 JSON-RPC 信封：`{type:'client-request', rpcId, method, payload}` → `{type:'server-response', rpcId, result}`。
+- 端点（客户端 Method 前缀 `canvas.`）：`list`、`get`、`open`、`revise`、`answer`、`assign`、`remove`、`hotspot`、`impact`。
+- `impact({kind})` 是只读预览：返回拖放该模块类型将触发的 Thor/Magni 检查（`known=false` 表示暂无静态规则）。
+- 所有写端点都支持 `expectedRevision`；`open` 可为旧画布初始化 `graph`。
+- 路由通过 `ctx.inject(['connection','webServer'], ...)` 惰性注册，无 Web 载体的 headless profile 不会挂载它。
 
 ## 下游影响预览
 
@@ -66,7 +81,7 @@ interface CanvasSnapshot {
 - `electrical.netlist` → `thor/thor_export_step`
 - `mechanical.enclosure` / `mounting` → `magni/magni_interference_check`
 
-默认规则见 `src/impacts.ts`，可通过配置 `impactRules` 覆盖。
+默认规则见 `src/impacts.ts`，可通过配置 `impactRules` 覆盖。模块拖放预览使用 `moduleImpactRules`（按 `kind` 映射，如 `mcu → thor/thor_lint_bom + thor/thor_export_step + magni/magni_interference_check`），通过 `canvas.impact` 读取。
 
 ## Mimir 推荐
 
@@ -74,7 +89,7 @@ Heimdall 在生成决策节点后，通过 `ctx.get('hermodKnowledge')` 调用 M
 
 - 请求只包含 `stage`、`field`、`evidence` 与候选选项；
 - Mimir 只返回策展 S/A 与人工批准为 A 的晋升条目，B 级留痕与 P/Rejected 晋升不参与；
-- 写回 `recommendedOptionId`、`recommendationBasis`、`recommendationTier`，并记录 `recommendation-applied` 历史；
+- 写回结构化 `recommendation`（`optionId` / `tier` / `confidence` / `basis` / `downstream`，下游检查取自被推荐选项的 `downstream`），并同步兼容字段与 `recommendation-applied` 历史；
 - 服务缺失或调用失败时静默降级，门禁不受影响。
 
 ## 画布持久化
@@ -156,6 +171,7 @@ interface HermodCanvasEvent {
 | `stageRequirements` | 见 `src/stages.ts` | 每个阶段要求的契约字段（支持 `a.b` 点路径） |
 | `autoPropose` | `true` | 契约通过后自动把画布从 `Draft` 推进到 `Proposed` |
 | `impactRules` | 见 `src/impacts.ts` | 决策选项的下游执行器预览规则 |
+| `moduleImpactRules` | 见 `src/impacts.ts` | 拖放模块类型（`kind`）的下游执行器预览规则 |
 | `stageEvidence` | `electrical`: ERC+DRC；`mechanical`: geometry；`cross_domain`: FEA+thermal（可选） | 阶段执行器证据规则（`executor` / `check` / `pathField` 或 `inputField` / `required` / `level`） |
 
 ## 开发
@@ -192,7 +208,7 @@ npx @deepseek-ai/dsh@0.2.2-rc.5 --patch /tmp/hermod.cordis.yml --profile web --n
 - `src/advance-stage.ts` — 门禁核心逻辑（契约校验 + 执行器证据，无传输依赖）
 - `src/executors.ts` — 执行器服务 key、证据规则类型与证据信封校验
 - `src/schemas.ts` — 共享输出 Schema
-- `src/tools.ts` — 4 个工具与模型可见渲染
+- `src/tools.ts` — 5 个工具与模型可见渲染
 - `src/events.ts` — `hermod/canvas-event` 契约
 - `src/config.ts` — Schemastery 配置
 - `tests/` — 状态机、门禁、CCS 集成、真实 `defineTool` 执行链路

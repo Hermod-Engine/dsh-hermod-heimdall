@@ -7,8 +7,11 @@
  */
 
 import type { Context } from '@deepseek-ai/cordis'
+import type {} from '@deepseek-ai/dsh-client-connection'
 import './events.js'
 import { CanvasStore } from './canvas.js'
+import { CANVAS_SERVICE, HermodCanvasService } from './canvas-service.js'
+import { CANVAS_RPC_CHANNEL, registerCanvasRpc } from './canvas-rpc.js'
 import { Config } from './config.js'
 import {
   ELECTRICAL_SERVICE,
@@ -25,6 +28,7 @@ import {
   createGetCanvasTool,
   createResolveCanvasTool,
   createResolveDecisionTool,
+  createReviseProposalTool,
   type HeimdallToolDeps,
 } from './tools.js'
 import {
@@ -40,14 +44,19 @@ export { Config }
 export {
   CanvasError,
   CanvasStore,
+  diffContracts,
   isJsonObject,
   mergeContracts,
   setContractPath,
   sortHotspots,
 } from './canvas.js'
 export type {
+  CanvasChange,
+  CanvasGraph,
   CanvasHistoryEntry,
   CanvasHistoryReason,
+  CanvasModule,
+  CanvasSlot,
   CanvasSnapshot,
   CanvasState,
   ClarificationDraft,
@@ -63,6 +72,17 @@ export type {
   RiskHotspotTarget,
   RiskLevel,
 } from './canvas.js'
+
+export { CANVAS_SERVICE, HermodCanvasService, canvasFailure, dispatchCanvas } from './canvas-service.js'
+export type {
+  CanvasListItem,
+  CanvasOpenInput,
+  CanvasService,
+  CanvasServiceFailure,
+  CanvasServiceOptions,
+  CanvasServiceResult,
+} from './canvas-service.js'
+export { CANVAS_RPC_CHANNEL, registerCanvasRpc } from './canvas-rpc.js'
 
 export {
   DEFAULT_STAGE_REQUIREMENTS,
@@ -130,6 +150,7 @@ export {
   createGetCanvasTool,
   createResolveCanvasTool,
   createResolveDecisionTool,
+  createReviseProposalTool,
 } from './tools.js'
 export type { AdvanceStageToolDeps, HeimdallToolDeps } from './tools.js'
 
@@ -149,6 +170,16 @@ export function apply(ctx: Context, config: Config): void {
     store = new CanvasStore({ warn })
   }
   logger.info('canvas store path=%s', store.path ?? 'memory-only')
+  const canvasService = new HermodCanvasService(store, {
+    onEvent: (event) => ctx.emit('hermod/canvas-event', event),
+    moduleImpactRules: config.moduleImpactRules,
+  })
+  ctx.provide(CANVAS_SERVICE, canvasService)
+  ctx.inject(['connection', 'webServer'], (scope) => {
+    const dispose = registerCanvasRpc(scope, canvasService)
+    logger.info('canvas RPC route %s/* registered', CANVAS_RPC_CHANNEL)
+    scope.effect(() => dispose)
+  })
   const noSignal = new AbortController().signal
   const runEvidence = async (
     rule: StageEvidenceRule,
@@ -232,9 +263,10 @@ export function apply(ctx: Context, config: Config): void {
   ctx.tools.register(createGetCanvasTool(deps))
   ctx.tools.register(createResolveDecisionTool(deps))
   ctx.tools.register(createResolveCanvasTool(deps))
+  ctx.tools.register(createReviseProposalTool(deps))
 
   ctx.logger(name).info(
-    'registered 4 Hermod gate tools (autoPropose=%s, recommendations=%s, stages=%s)',
+    'registered 5 Hermod gate tools (autoPropose=%s, recommendations=%s, stages=%s)',
     config.autoPropose,
     config.recommendations,
     Object.keys(config.stageRequirements).join(','),

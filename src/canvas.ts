@@ -73,8 +73,20 @@ export interface DecisionNode {
   recommendedOptionId?: string
   recommendationBasis?: string[]
   recommendationTier?: 'S' | 'A'
+  /** Structured payload for the canvas; mirrors the legacy fields above. */
+  recommendation?: DecisionRecommendation
   resolution?: DecisionResolution
   createdAt: string
+}
+
+/** Recommendation payload the CCS renders on a decision node. */
+export interface DecisionRecommendation {
+  optionId: string
+  tier: 'S' | 'A'
+  confidence: ImpactLevel
+  basis: string[]
+  /** Executor checks the recommended option will trigger downstream. */
+  downstream: DownstreamImpactPreview[]
 }
 
 /** One recommendation ready to attach to a decision node. */
@@ -98,6 +110,37 @@ export interface RiskHotspot {
   createdAt: string
 }
 
+/** One place on the design canvas that accepts a module. */
+export interface CanvasSlot {
+  id: string
+  label: string
+  /** Module kind this slot expects, e.g. `mcu` or `power`. */
+  accepts: string
+}
+
+/** One module the engineer placed on the canvas. */
+export interface CanvasModule {
+  id: string
+  slotId: string
+  kind: string
+  label: string
+  detail?: string
+  addedAt: string
+}
+
+/** The structured design graph the canvas renders and edits. */
+export interface CanvasGraph {
+  slots: CanvasSlot[]
+  modules: CanvasModule[]
+}
+
+/** One contract field difference produced by a proposal revision. */
+export interface CanvasChange {
+  path: string
+  before?: JsonValue
+  after?: JsonValue
+}
+
 export const CANVAS_HISTORY_REASONS = [
   'created',
   'stage-updated',
@@ -106,6 +149,8 @@ export const CANVAS_HISTORY_REASONS = [
   'decision-resolved',
   'recommendation-applied',
   'hotspot-marked',
+  'graph-updated',
+  'revised',
   'proposed',
   'accepted',
   'rejected',
@@ -127,6 +172,8 @@ export interface CanvasSnapshot {
   revision: number
   /** Last accepted contract values; decision resolutions write back here. */
   contract: Record<string, JsonValue>
+  /** Modules placed on slots; the visual design state of the canvas. */
+  graph: CanvasGraph
   decisionNodes: DecisionNode[]
   riskHotspots: RiskHotspot[]
   history: CanvasHistoryEntry[]
@@ -161,6 +208,9 @@ export type CanvasErrorCode =
   | 'CANVAS_INVALID_STATE'
   | 'CANVAS_DECISION_NOT_FOUND'
   | 'CANVAS_DECISION_INVALID'
+  | 'CANVAS_SLOT_NOT_FOUND'
+  | 'CANVAS_REVISION_CONFLICT'
+  | 'CANVAS_INVALID_INPUT'
   | 'CANVAS_STORE_INVALID'
 
 export class CanvasError extends Error {
@@ -204,8 +254,45 @@ export function mergeContracts(
   return merged
 }
 
-/** Return a new contract with one dot-path field written. */
-export function setContractPath(
+/** Flatten nested contract objects into dot-path leaves for diffing. */
+function flattenContract(
+  value: Record<string, JsonValue>,
+  prefix = '',
+  out = new Map<string, JsonValue>(),
+): Map<string, JsonValue> {
+  for (const [key, child] of Object.entries(value)) {
+    const path = prefix === '' ? key : `${prefix}.${key}`
+    if (isJsonObject(child)) flattenContract(child, path, out)
+    else out.set(path, child)
+  }
+  return out
+}
+
+/** Compare two contract objects and report changed, added, and removed paths. */
+export function diffContracts(
+  before: Record<string, JsonValue>,
+  after: Record<string, JsonValue>,
+): CanvasChange[] {
+  const left = flattenContract(before)
+  const right = flattenContract(after)
+  const paths = new Set([...left.keys(), ...right.keys()])
+  const changes: CanvasChange[] = []
+  for (const path of [...paths].sort()) {
+    const hadLeft = left.has(path)
+    const hasRight = right.has(path)
+    if (hadLeft && hasRight && JSON.stringify(left.get(path)) === JSON.stringify(right.get(path))) {
+      continue
+    }
+    changes.push({
+      path,
+      ...(hadLeft ? { before: left.get(path) as JsonValue } : {}),
+      ...(hasRight ? { after: right.get(path) as JsonValue } : {}),
+    })
+  }
+  return changes
+}
+
+/** Return a new contract with one dot-path field written. */export function setContractPath(
   contract: Record<string, JsonValue>,
   path: string,
   value: JsonValue,
@@ -324,6 +411,11 @@ export class CanvasStore {
     return this.#canvases.has(canvasId)
   }
 
+  /** All canvas ids in insertion order. */
+  ids(): string[] {
+    return [...this.#canvases.keys()]
+  }
+
   get(canvasId: string): CanvasSnapshot {
     return clone(this.#require(canvasId))
   }
@@ -333,12 +425,13 @@ export class CanvasStore {
   }
 
   /** Open or return the canvas for a stage. */
-  open(input: { canvasId?: string; stage: DesignStage }): CanvasSnapshot {
+  open(input: { canvasId?: string; stage: DesignStage; graph?: CanvasGraph }): CanvasSnapshot {
     const canvasId = input.canvasId ?? `cv_${this.#newId()}`
     const existing = this.#canvases.get(canvasId)
     if (existing) {
+      let changed = false
+      const at = this.#now()
       if (existing.stage !== input.stage) {
-        const at = this.#now()
         existing.stage = input.stage
         existing.revision += 1
         existing.updatedAt = at
@@ -348,8 +441,24 @@ export class CanvasStore {
           from: existing.state,
           to: existing.state,
         })
-        this.#persist()
+        changed = true
       }
+      if (
+        input.graph !== undefined &&
+        JSON.stringify(existing.graph) !== JSON.stringify(input.graph)
+      ) {
+        existing.graph = clone(input.graph)
+        existing.revision += 1
+        existing.updatedAt = at
+        existing.history.push({
+          at,
+          reason: 'graph-updated',
+          from: existing.state,
+          to: existing.state,
+        })
+        changed = true
+      }
+      if (changed) this.#persist()
       return clone(existing)
     }
 
@@ -360,6 +469,7 @@ export class CanvasStore {
       state: 'Draft',
       revision: 0,
       contract: {},
+      graph: clone(input.graph ?? { slots: [], modules: [] }),
       decisionNodes: [],
       riskHotspots: [],
       history: [{ at, reason: 'created', from: null, to: 'Draft' }],
@@ -372,8 +482,13 @@ export class CanvasStore {
   }
 
   /** Merge a contract patch into the canvas state. */
-  setContract(canvasId: string, patch: Record<string, JsonValue>): CanvasSnapshot {
+  setContract(
+    canvasId: string,
+    patch: Record<string, JsonValue>,
+    expectedRevision?: number,
+  ): CanvasSnapshot {
     const canvas = this.#require(canvasId)
+    this.#checkRevision(canvas, expectedRevision)
     const merged = mergeContracts(canvas.contract, patch)
     if (JSON.stringify(merged) === JSON.stringify(canvas.contract)) return clone(canvas)
 
@@ -387,6 +502,107 @@ export class CanvasStore {
       from: canvas.state,
       to: canvas.state,
     })
+    this.#persist()
+    return clone(canvas)
+  }
+
+  /**
+   * Apply a proposal revision and report the contract fields it changed.
+   * Editing Accepted/Rejected returns the canvas to Draft.
+   */
+  revise(
+    canvasId: string,
+    patch: Record<string, JsonValue>,
+    expectedRevision?: number,
+  ): { snapshot: CanvasSnapshot; changes: CanvasChange[] } {
+    const canvas = this.#require(canvasId)
+    this.#checkRevision(canvas, expectedRevision)
+    if (Object.keys(patch).length === 0) {
+      return { snapshot: clone(canvas), changes: [] }
+    }
+
+    const merged = mergeContracts(canvas.contract, patch)
+    if (JSON.stringify(merged) === JSON.stringify(canvas.contract)) {
+      return { snapshot: clone(canvas), changes: [] }
+    }
+
+    const at = this.#now()
+    const changes = diffContracts(canvas.contract, merged)
+    this.#reopen(canvas, at)
+    canvas.contract = merged
+    canvas.revision += 1
+    canvas.updatedAt = at
+    canvas.history.push({
+      at,
+      reason: 'revised',
+      from: canvas.state,
+      to: canvas.state,
+    })
+    this.#persist()
+    return { snapshot: clone(canvas), changes }
+  }
+
+  /** Place a module into a slot, replacing the module that occupied it. */
+  assignModule(
+    canvasId: string,
+    input: {
+      slotId: string
+      module: { kind: string; label: string; detail?: string }
+      expectedRevision?: number
+    },
+  ): CanvasSnapshot {
+    const canvas = this.#require(canvasId)
+    this.#checkRevision(canvas, input.expectedRevision)
+    if (!canvas.graph.slots.some((slot) => slot.id === input.slotId)) {
+      throw new CanvasError(
+        'CANVAS_SLOT_NOT_FOUND',
+        `Canvas ${canvasId} has no slot ${input.slotId}.`,
+      )
+    }
+
+    const current = canvas.graph.modules.find((module) => module.slotId === input.slotId)
+    if (
+      current !== undefined &&
+      current.kind === input.module.kind &&
+      current.label === input.module.label &&
+      current.detail === input.module.detail
+    ) {
+      return clone(canvas)
+    }
+
+    const at = this.#now()
+    this.#reopen(canvas, at)
+    canvas.graph.modules = canvas.graph.modules.filter(
+      (module) => module.slotId !== input.slotId,
+    )
+    canvas.graph.modules.push({
+      id: `cm_${this.#newId()}`,
+      slotId: input.slotId,
+      kind: input.module.kind,
+      label: input.module.label,
+      ...(input.module.detail === undefined ? {} : { detail: input.module.detail }),
+      addedAt: at,
+    })
+    canvas.revision += 1
+    canvas.updatedAt = at
+    canvas.history.push({ at, reason: 'graph-updated', from: canvas.state, to: canvas.state })
+    this.#persist()
+    return clone(canvas)
+  }
+
+  /** Remove a module from the canvas; unknown ids are a no-op. */
+  removeModule(canvasId: string, moduleId: string, expectedRevision?: number): CanvasSnapshot {
+    const canvas = this.#require(canvasId)
+    this.#checkRevision(canvas, expectedRevision)
+    const existing = canvas.graph.modules.find((module) => module.id === moduleId)
+    if (existing === undefined) return clone(canvas)
+
+    const at = this.#now()
+    this.#reopen(canvas, at)
+    canvas.graph.modules = canvas.graph.modules.filter((module) => module.id !== moduleId)
+    canvas.revision += 1
+    canvas.updatedAt = at
+    canvas.history.push({ at, reason: 'graph-updated', from: canvas.state, to: canvas.state })
     this.#persist()
     return clone(canvas)
   }
@@ -494,8 +710,10 @@ export class CanvasStore {
     canvasId: string,
     nodeId: string,
     input: { optionId?: string; freeText?: string; fieldValue?: JsonValue },
+    expectedRevision?: number,
   ): { snapshot: CanvasSnapshot; node: DecisionNode } {
     const canvas = this.#require(canvasId)
+    this.#checkRevision(canvas, expectedRevision)
     const node = canvas.decisionNodes.find((candidate) => candidate.id === nodeId)
     if (!node) {
       throw new CanvasError(
@@ -567,10 +785,18 @@ export class CanvasStore {
           candidate.id === recommendation.nodeId && candidate.resolution === undefined,
       )
       if (!node) continue
-      if (!node.options.some((option) => option.id === recommendation.optionId)) continue
+      const option = node.options.find((candidate) => candidate.id === recommendation.optionId)
+      if (!option) continue
       node.recommendedOptionId = recommendation.optionId
       node.recommendationBasis = [...recommendation.basis]
       node.recommendationTier = recommendation.tier
+      node.recommendation = {
+        optionId: recommendation.optionId,
+        tier: recommendation.tier,
+        confidence: recommendation.confidence,
+        basis: [...recommendation.basis],
+        downstream: option.downstream.map((preview) => ({ ...preview })),
+      }
       applied.push(node)
     }
 
@@ -603,8 +829,10 @@ export class CanvasStore {
   markHotspot(
     canvasId: string,
     input: { level: RiskLevel; reason: string; target: RiskHotspotTarget },
+    expectedRevision?: number,
   ): RiskHotspot {
     const canvas = this.#require(canvasId)
+    this.#checkRevision(canvas, expectedRevision)
     const existing = canvas.riskHotspots.find(
       (hotspot) =>
         hotspot.level === input.level &&
@@ -692,6 +920,24 @@ export class CanvasStore {
     return clone(canvas)
   }
 
+  #checkRevision(canvas: CanvasSnapshot, expectedRevision: number | undefined): void {
+    if (expectedRevision !== undefined && canvas.revision !== expectedRevision) {
+      throw new CanvasError(
+        'CANVAS_REVISION_CONFLICT',
+        `Canvas ${canvas.id} is at revision ${canvas.revision}, expected ${expectedRevision}.`,
+      )
+    }
+  }
+
+  /** Return an accepted/rejected canvas to Draft before a structural edit. */
+  #reopen(canvas: CanvasSnapshot, at: string): void {
+    if (canvas.state === 'Accepted' || canvas.state === 'Rejected') {
+      const from = canvas.state
+      canvas.state = 'Draft'
+      canvas.history.push({ at, reason: 'reopened', from, to: 'Draft' })
+    }
+  }
+
   #require(canvasId: string): CanvasSnapshot {
     const canvas = this.#canvases.get(canvasId)
     if (!canvas) {
@@ -717,6 +963,15 @@ function isImpactLevel(value: unknown): value is ImpactLevel {
   return typeof value === 'string' && (IMPACT_LEVELS as readonly string[]).includes(value)
 }
 
+function isDownstreamPreview(value: unknown): boolean {
+  return (
+    isObject(value) &&
+    typeof value.executor === 'string' &&
+    (EXECUTORS as readonly string[]).includes(value.executor) &&
+    typeof value.check === 'string'
+  )
+}
+
 function isDecisionOption(value: unknown): boolean {
   if (!isObject(value)) return false
   return (
@@ -726,13 +981,20 @@ function isDecisionOption(value: unknown): boolean {
     isImpactLevel(value.cost) &&
     isImpactLevel(value.risk) &&
     Array.isArray(value.downstream) &&
-    value.downstream.every(
-      (preview) =>
-        isObject(preview) &&
-        typeof preview.executor === 'string' &&
-        (EXECUTORS as readonly string[]).includes(preview.executor) &&
-        typeof preview.check === 'string',
-    )
+    value.downstream.every(isDownstreamPreview)
+  )
+}
+
+function isDecisionRecommendation(value: unknown): boolean {
+  if (!isObject(value)) return false
+  return (
+    typeof value.optionId === 'string' &&
+    (value.tier === 'S' || value.tier === 'A') &&
+    isImpactLevel(value.confidence) &&
+    Array.isArray(value.basis) &&
+    value.basis.every((item) => typeof item === 'string') &&
+    Array.isArray(value.downstream) &&
+    value.downstream.every(isDownstreamPreview)
   )
 }
 
@@ -758,6 +1020,9 @@ function isDecisionNode(value: unknown): boolean {
     (!Array.isArray(value.recommendationBasis) ||
       !value.recommendationBasis.every((item) => typeof item === 'string'))
   ) {
+    return false
+  }
+  if (value.recommendation !== undefined && !isDecisionRecommendation(value.recommendation)) {
     return false
   }
   if (value.resolution !== undefined) {
@@ -805,6 +1070,30 @@ function isHistoryEntry(value: unknown): boolean {
   )
 }
 
+function isCanvasGraph(value: unknown): value is CanvasGraph {
+  if (!isObject(value)) return false
+  if (!Array.isArray(value.slots) || !Array.isArray(value.modules)) return false
+  return (
+    value.slots.every(
+      (slot) =>
+        isObject(slot) &&
+        typeof slot.id === 'string' &&
+        typeof slot.label === 'string' &&
+        typeof slot.accepts === 'string',
+    ) &&
+    value.modules.every(
+      (module) =>
+        isObject(module) &&
+        typeof module.id === 'string' &&
+        typeof module.slotId === 'string' &&
+        typeof module.kind === 'string' &&
+        typeof module.label === 'string' &&
+        (module.detail === undefined || typeof module.detail === 'string') &&
+        typeof module.addedAt === 'string',
+    )
+  )
+}
+
 function parseSnapshot(raw: unknown): CanvasSnapshot | undefined {
   if (!isObject(raw)) return undefined
   if (
@@ -828,7 +1117,10 @@ function parseSnapshot(raw: unknown): CanvasSnapshot | undefined {
   ) {
     return undefined
   }
-  return raw as unknown as CanvasSnapshot
+  return {
+    ...(raw as unknown as CanvasSnapshot),
+    graph: isCanvasGraph(raw.graph) ? raw.graph : { slots: [], modules: [] },
+  }
 }
 
 function clone<T>(value: T): T {

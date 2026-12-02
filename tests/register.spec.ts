@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest'
 import type { Context } from '@deepseek-ai/cordis'
 import type { ToolDefinition, ToolRunContext } from '@deepseek-ai/dsh-tools'
 import { apply, inject, name } from '../src/index.js'
-import { DEFAULT_IMPACT_RULES } from '../src/impacts.js'
+import { DEFAULT_IMPACT_RULES, DEFAULT_MODULE_IMPACT_RULES } from '../src/impacts.js'
 import { DEFAULT_STAGE_REQUIREMENTS } from '../src/stages.js'
 import type { Config } from '../src/config.js'
 
@@ -13,6 +13,7 @@ const CONFIG: Config = {
   stageRequirements: structuredClone(DEFAULT_STAGE_REQUIREMENTS),
   autoPropose: true,
   impactRules: structuredClone(DEFAULT_IMPACT_RULES),
+  moduleImpactRules: structuredClone(DEFAULT_MODULE_IMPACT_RULES),
   recommendations: true,
   canvasPath: join(mkdtempSync(join(tmpdir(), 'heimdall-register-')), 'canvases.json'),
   stageEvidence: {},
@@ -35,6 +36,18 @@ function registerWithFakeContext(): ToolDefinition[] {
       info() {},
       debug() {},
     }),
+    provide() {
+      return () => {}
+    },
+    effect(setupEffect: () => () => void) {
+      return setupEffect()
+    },
+    inject() {
+      return () => {}
+    },
+    get() {
+      return undefined
+    },
     emit() {},
   } as unknown as Context
 
@@ -53,6 +66,7 @@ describe('heimdall plugin registration', () => {
       'hermod_get_canvas',
       'hermod_resolve_canvas',
       'hermod_resolve_decision',
+      'hermod_revise_proposal',
     ])
     expect(registered[0]?.description).toContain('clarification_required')
   })

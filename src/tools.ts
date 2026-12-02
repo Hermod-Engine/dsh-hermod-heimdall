@@ -449,8 +449,74 @@ export function createResolveDecisionTool(deps: HeimdallToolDeps): ToolDefinitio
   })
 }
 
-export function createResolveCanvasTool(deps: HeimdallToolDeps): ToolDefinition {
+export function createReviseProposalTool(deps: HeimdallToolDeps): ToolDefinition {
   return defineTool({
+    name: 'hermod_revise_proposal',
+    description:
+      'Apply a structured proposal revision to a canvas contract. Editing an Accepted/Rejected canvas returns it to Draft, and the returned reason lists the changed field paths for review.',
+    parameters: {
+      canvasId: {
+        type: 'string',
+        required: true,
+        description: 'Canvas to revise.',
+      },
+      patch: {
+        type: 'object',
+        required: true,
+        additionalProperties: true,
+        description:
+          'Contract patch to merge; nested objects merge recursively, arrays and scalars replace.',
+      },
+      expectedRevision: {
+        type: 'number',
+        description: 'Optional CAS guard; the revision the caller last read.',
+      },
+    },
+    output: {
+      schema: CANVAS_MUTATION_OUTPUT_SCHEMA,
+      render: renderCanvasResult,
+    },
+    async execute(args) {
+      try {
+        const result = deps.store.revise(
+          args.canvasId,
+          args.patch as Record<string, JsonValue>,
+          args.expectedRevision,
+        )
+        emitCanvasEvent(
+          deps,
+          'revised',
+          `Revised ${result.changes.length} contract field(s) on ${args.canvasId}.`,
+          result.snapshot,
+        )
+        return {
+          passed: true,
+          action: 'revised',
+          reason:
+            result.changes.length === 0
+              ? 'No contract field changed.'
+              : `Changed: ${result.changes.map((change) => change.path).join(', ')}.`,
+          canvas: result.snapshot,
+          decisionNodes: [],
+          riskHotspots: sortHotspots(result.snapshot.riskHotspots),
+        }
+      } catch (error) {
+        if (error instanceof CanvasError) {
+          return {
+            passed: false,
+            action: 'revision-rejected',
+            reason: error.message,
+            decisionNodes: [],
+            riskHotspots: [],
+          }
+        }
+        throw error
+      }
+    },
+  })
+}
+
+export function createResolveCanvasTool(deps: HeimdallToolDeps): ToolDefinition {  return defineTool({
     name: 'hermod_resolve_canvas',
     description:
       'Accept or reject a Proposed CCS canvas. Only a Proposed canvas can be resolved; the resulting state change is recorded in canvas history for Kvasir.',

@@ -6,7 +6,12 @@ import {
   EVIDENCE_LEVELS,
   type StageEvidenceRule,
 } from './executors.js'
-import { DEFAULT_IMPACT_RULES, type ImpactRule } from './impacts.js'
+import {
+  DEFAULT_IMPACT_RULES,
+  DEFAULT_MODULE_IMPACT_RULES,
+  type ImpactRule,
+  type ModuleImpactRule,
+} from './impacts.js'
 import { DEFAULT_STAGE_REQUIREMENTS, DESIGN_STAGES } from './stages.js'
 
 export const DEFAULT_STAGE_EVIDENCE: Record<string, StageEvidenceRule[]> = {
@@ -65,6 +70,8 @@ export interface Config {
   autoPropose: boolean
   /** Static CCS downstream preview rules; Mimir can replace these later. */
   impactRules: ImpactRule[]
+  /** Drag-and-drop preview rules keyed by module kind. */
+  moduleImpactRules: ModuleImpactRule[]
   /** Ask the Mimir knowledge service for recommendedOptionId when present. */
   recommendations: boolean
   /** JSON file backing the canvas store across DSH restarts. */
@@ -93,12 +100,20 @@ const ImpactRuleSchema = Schema.object({
   previews: Schema.array(ImpactPreviewSchema).default([]),
 })
 
+const ModuleImpactRuleSchema = Schema.object({
+  kind: Schema.string().required(),
+  previews: Schema.array(ImpactPreviewSchema).default([]),
+})
+
 export const Config: Schema<Config> = Schema.object({
   stageRequirements: Schema.dict(Schema.array(Schema.string())).default(
     structuredClone(DEFAULT_STAGE_REQUIREMENTS),
   ),
   autoPropose: Schema.boolean().default(true),
   impactRules: Schema.array(ImpactRuleSchema).default(structuredClone(DEFAULT_IMPACT_RULES)),
+  moduleImpactRules: Schema.array(ModuleImpactRuleSchema).default(
+    structuredClone(DEFAULT_MODULE_IMPACT_RULES),
+  ),
   recommendations: Schema.boolean().default(true),
   canvasPath: Schema.string().default(DEFAULT_CANVAS_PATH),
   stageEvidence: Schema.dict(Schema.array(StageEvidenceRuleSchema)).default(

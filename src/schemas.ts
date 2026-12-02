@@ -20,6 +20,28 @@ export const DECISION_NODE_SCHEMA = {
     recommendedOptionId: { type: 'string' },
     recommendationBasis: { type: 'array', items: { type: 'string' } },
     recommendationTier: { type: 'string', enum: ['S', 'A'] },
+    recommendation: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        optionId: { type: 'string', required: true },
+        tier: { type: 'string', required: true, enum: ['S', 'A'] },
+        confidence: { type: 'string', required: true, enum: IMPACT_LEVELS },
+        basis: { type: 'array', required: true, items: { type: 'string' } },
+        downstream: {
+          type: 'array',
+          required: true,
+          items: {
+            type: 'object',
+            additionalProperties: false,
+            properties: {
+              executor: { type: 'string', required: true, enum: EXECUTORS },
+              check: { type: 'string', required: true },
+            },
+          },
+        },
+      },
+    },
     createdAt: { type: 'string', required: true },
     resolution: {
       type: 'object',
@@ -93,6 +115,42 @@ export const RISK_HOTSPOT_SCHEMA = {
   },
 } as const satisfies ValueSchemaSpec
 
+export const CANVAS_GRAPH_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    slots: {
+      type: 'array',
+      required: true,
+      items: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          id: { type: 'string', required: true },
+          label: { type: 'string', required: true },
+          accepts: { type: 'string', required: true },
+        },
+      },
+    },
+    modules: {
+      type: 'array',
+      required: true,
+      items: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          id: { type: 'string', required: true },
+          slotId: { type: 'string', required: true },
+          kind: { type: 'string', required: true },
+          label: { type: 'string', required: true },
+          detail: { type: 'string' },
+          addedAt: { type: 'string', required: true },
+        },
+      },
+    },
+  },
+} as const satisfies ValueSchemaSpec
+
 export const CANVAS_SNAPSHOT_SCHEMA = {
   type: 'object',
   additionalProperties: false,
@@ -102,6 +160,7 @@ export const CANVAS_SNAPSHOT_SCHEMA = {
     state: { type: 'string', required: true, enum: CANVAS_STATES },
     revision: { type: 'number', required: true },
     contract: { type: 'object', required: true, additionalProperties: true },
+    graph: { ...CANVAS_GRAPH_SCHEMA, required: true },
     createdAt: { type: 'string', required: true },
     updatedAt: { type: 'string', required: true },
     decisionNodes: {

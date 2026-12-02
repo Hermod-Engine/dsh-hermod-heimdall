@@ -5,6 +5,11 @@ export type CanvasEventAction =
   | 'decision-resolved'
   | 'accepted'
   | 'rejected'
+  | 'opened'
+  | 'revised'
+  | 'module-assigned'
+  | 'module-removed'
+  | 'hotspot-marked'
 
 /**
  * Durable-in-process notification consumed by Kvasir. The payload is plain

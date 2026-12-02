@@ -1,0 +1,373 @@
+/**
+ * Client-facing canvas service.
+ *
+ * Heimdall's tools mutate the store directly; the dedicated design panel uses
+ * this service through an authenticated RPC channel. Every method is a thin,
+ * deterministic wrapper over `CanvasStore`, so the web UI and the model see the
+ * same state machine and revision guarantees.
+ */
+
+import {
+  CanvasError,
+  CanvasStore,
+  type CanvasChange,
+  type CanvasGraph,
+  type CanvasModule,
+  type CanvasSnapshot,
+  type JsonValue,
+  type RiskHotspot,
+  type RiskHotspotTarget,
+  type RiskLevel,
+} from './canvas.js'
+import { RISK_LEVELS } from './canvas.js'
+import type { HermodCanvasEvent, CanvasEventAction } from './events.js'
+import {
+  DEFAULT_MODULE_IMPACT_RULES,
+  moduleImpactPreview,
+  type ModuleImpactPreview,
+  type ModuleImpactRule,
+} from './impacts.js'
+import { isDesignStage, type DesignStage } from './stages.js'
+
+/** Service key other plugins resolve with `ctx.get('hermodCanvas')`. */
+export const CANVAS_SERVICE = 'hermodCanvas'
+
+export interface CanvasListItem {
+  id: string
+  stage: DesignStage
+  state: CanvasSnapshot['state']
+  revision: number
+  updatedAt: string
+}
+
+export interface CanvasOpenInput {
+  canvasId?: string
+  stage: DesignStage
+  contract?: Record<string, JsonValue>
+  graph?: CanvasGraph
+}
+
+export interface CanvasService {
+  list(): CanvasListItem[]
+  get(canvasId: string): CanvasSnapshot
+  open(input: CanvasOpenInput): CanvasSnapshot
+  revise(
+    canvasId: string,
+    patch: Record<string, JsonValue>,
+    expectedRevision?: number,
+  ): { snapshot: CanvasSnapshot; changes: CanvasChange[] }
+  answer(
+    canvasId: string,
+    nodeId: string,
+    input: { optionId?: string; freeText?: string; fieldValue?: JsonValue },
+    expectedRevision?: number,
+  ): CanvasSnapshot
+  assignModule(
+    canvasId: string,
+    input: {
+      slotId: string
+      module: { kind: string; label: string; detail?: string }
+      expectedRevision?: number
+    },
+  ): CanvasSnapshot
+  /** Read-only preview of the executor checks a module kind will trigger. */
+  impact(kind: string): ModuleImpactPreview
+  removeModule(canvasId: string, moduleId: string, expectedRevision?: number): CanvasSnapshot
+  markHotspot(
+    canvasId: string,
+    input: { level: RiskLevel; reason: string; target: RiskHotspotTarget },
+    expectedRevision?: number,
+  ): { snapshot: CanvasSnapshot; hotspot: RiskHotspot }
+}
+
+export interface CanvasServiceOptions {
+  /** Notification hook; Heimdall forwards it to Kvasir. */
+  onEvent?: (event: HermodCanvasEvent) => void
+  /** Drag previews keyed by module kind; defaults to the static rule set. */
+  moduleImpactRules?: readonly ModuleImpactRule[]
+}
+
+export class HermodCanvasService implements CanvasService {
+  readonly #store: CanvasStore
+  readonly #onEvent: ((event: HermodCanvasEvent) => void) | undefined
+  readonly #moduleImpactRules: readonly ModuleImpactRule[]
+
+  constructor(store: CanvasStore, options: CanvasServiceOptions = {}) {
+    this.#store = store
+    this.#onEvent = options.onEvent
+    this.#moduleImpactRules = options.moduleImpactRules ?? DEFAULT_MODULE_IMPACT_RULES
+  }
+
+  #emit(action: CanvasEventAction, summary: string, canvas: CanvasSnapshot): void {
+    this.#onEvent?.({ at: canvas.updatedAt, action, summary, canvas })
+  }
+
+  list(): CanvasListItem[] {
+    return this.#store
+      .ids()
+      .map((id) => this.#store.get(id))
+      .map((canvas) => ({
+        id: canvas.id,
+        stage: canvas.stage,
+        state: canvas.state,
+        revision: canvas.revision,
+        updatedAt: canvas.updatedAt,
+      }))
+      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+  }
+
+  get(canvasId: string): CanvasSnapshot {
+    return this.#store.get(canvasId)
+  }
+
+  open(input: CanvasOpenInput): CanvasSnapshot {
+    let canvas = this.#store.open({
+      ...(input.canvasId === undefined ? {} : { canvasId: input.canvasId }),
+      stage: input.stage,
+      ...(input.graph === undefined ? {} : { graph: input.graph }),
+    })
+    if (input.contract !== undefined && Object.keys(input.contract).length > 0) {
+      canvas = this.#store.setContract(canvas.id, input.contract)
+    }
+    this.#emit('opened', `Opened canvas ${canvas.id} at ${canvas.stage}.`, canvas)
+    return canvas
+  }
+
+  revise(
+    canvasId: string,
+    patch: Record<string, JsonValue>,
+    expectedRevision?: number,
+  ): { snapshot: CanvasSnapshot; changes: CanvasChange[] } {
+    const result = this.#store.revise(canvasId, patch, expectedRevision)
+    if (result.changes.length > 0) {
+      this.#emit(
+        'revised',
+        `Revised ${result.changes.length} contract field(s) on ${canvasId}.`,
+        result.snapshot,
+      )
+    }
+    return result
+  }
+
+  answer(
+    canvasId: string,
+    nodeId: string,
+    input: { optionId?: string; freeText?: string; fieldValue?: JsonValue },
+    expectedRevision?: number,
+  ): CanvasSnapshot {
+    const result = this.#store.resolveDecision(canvasId, nodeId, input, expectedRevision)
+    this.#emit(
+      'decision-resolved',
+      `Decision ${nodeId} resolved with ${input.optionId ?? input.freeText ?? 'a field value'}.`,
+      result.snapshot,
+    )
+    return result.snapshot
+  }
+
+  assignModule(
+    canvasId: string,
+    input: {
+      slotId: string
+      module: { kind: string; label: string; detail?: string }
+      expectedRevision?: number
+    },
+  ): CanvasSnapshot {
+    const canvas = this.#store.assignModule(canvasId, input)
+    this.#emit(
+      'module-assigned',
+      `Placed ${input.module.label} into slot ${input.slotId} on ${canvasId}.`,
+      canvas,
+    )
+    return canvas
+  }
+
+  removeModule(canvasId: string, moduleId: string, expectedRevision?: number): CanvasSnapshot {
+    const canvas = this.#store.removeModule(canvasId, moduleId, expectedRevision)
+    this.#emit('module-removed', `Removed module ${moduleId} from ${canvasId}.`, canvas)
+    return canvas
+  }
+
+  impact(kind: string): ModuleImpactPreview {
+    return moduleImpactPreview(kind, this.#moduleImpactRules)
+  }
+
+  markHotspot(
+    canvasId: string,
+    input: { level: RiskLevel; reason: string; target: RiskHotspotTarget },
+    expectedRevision?: number,
+  ): { snapshot: CanvasSnapshot; hotspot: RiskHotspot } {
+    const hotspot = this.#store.markHotspot(canvasId, input, expectedRevision)
+    const snapshot = this.#store.get(canvasId)
+    this.#emit('hotspot-marked', `Marked ${input.level} hotspot on ${canvasId}.`, snapshot)
+    return { snapshot, hotspot }
+  }
+}
+
+/** Error shape returned across the canvas RPC channel. */
+export interface CanvasServiceFailure {
+  code: string
+  message: string
+  details: Record<string, JsonValue>
+}
+
+export function canvasFailure(error: unknown): CanvasServiceFailure {
+  if (error instanceof CanvasError) {
+    return { code: error.code, message: error.message, details: {} }
+  }
+  return {
+    code: 'CANVAS_INTERNAL',
+    message: error instanceof Error ? error.message : String(error),
+    details: {},
+  }
+}
+
+export type CanvasServiceResult =
+  | { ok: true; value: unknown }
+  | { ok: false; error: CanvasServiceFailure }
+
+function isObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function readString(payload: Record<string, unknown>, key: string): string {
+  const value = payload[key]
+  if (typeof value !== 'string' || value.trim() === '') {
+    throw new CanvasError('CANVAS_INVALID_INPUT', `Canvas RPC payload needs a non-empty ${key}.`)
+  }
+  return value
+}
+
+function readOptionalNumber(
+  payload: Record<string, unknown>,
+  key: string,
+): number | undefined {
+  const value = payload[key]
+  return typeof value === 'number' ? value : undefined
+}
+
+function readObject(
+  payload: Record<string, unknown>,
+  key: string,
+): Record<string, JsonValue> {
+  const value = payload[key]
+  return isObject(value) ? (value as Record<string, JsonValue>) : {}
+}
+
+/**
+ * Dispatch one canvas RPC endpoint. Endpoints stay JSON-shaped so the browser
+ * half can call them through `ctx.connection.rpc.call`.
+ */
+export function dispatchCanvas(
+  service: CanvasService,
+  endpoint: string,
+  payload: unknown,
+): CanvasServiceResult {
+  try {
+    const input = isObject(payload) ? payload : {}
+    switch (endpoint) {
+      case 'list':
+        return { ok: true, value: service.list() }
+      case 'get':
+        return { ok: true, value: service.get(readString(input, 'canvasId')) }
+      case 'open': {
+        const stage = readString(input, 'stage')
+        if (!isDesignStage(stage)) {
+          throw new CanvasError('CANVAS_INVALID_INPUT', `Unknown design stage: ${stage}.`)
+        }
+        const canvas = service.open({
+          ...(typeof input.canvasId === 'string' ? { canvasId: input.canvasId } : {}),
+          stage,
+          ...(isObject(input.contract)
+            ? { contract: input.contract as Record<string, JsonValue> }
+            : {}),
+          ...(isObject(input.graph) ? { graph: input.graph as unknown as CanvasGraph } : {}),
+        })
+        return { ok: true, value: canvas as unknown as JsonValue }
+      }
+      case 'revise': {
+        const result = service.revise(
+          readString(input, 'canvasId'),
+          readObject(input, 'patch'),
+          readOptionalNumber(input, 'expectedRevision'),
+        )
+        return { ok: true, value: result as unknown as JsonValue }
+      }
+      case 'answer': {
+        const canvas = service.answer(
+          readString(input, 'canvasId'),
+          readString(input, 'nodeId'),
+          isObject(input.resolution)
+            ? {
+                ...(typeof input.resolution.optionId === 'string'
+                  ? { optionId: input.resolution.optionId }
+                  : {}),
+                ...(typeof input.resolution.freeText === 'string'
+                  ? { freeText: input.resolution.freeText }
+                  : {}),
+                ...(input.resolution.fieldValue === undefined
+                  ? {}
+                  : { fieldValue: input.resolution.fieldValue as JsonValue }),
+              }
+            : {},
+          readOptionalNumber(input, 'expectedRevision'),
+        )
+        return { ok: true, value: canvas as unknown as JsonValue }
+      }
+      case 'assign': {
+        const module = isObject(input.module) ? input.module : {}
+        const canvas = service.assignModule(
+          readString(input, 'canvasId'),
+          {
+            slotId: readString(input, 'slotId'),
+            module: {
+              kind: readString(module, 'kind'),
+              label: readString(module, 'label'),
+              ...(typeof module.detail === 'string' ? { detail: module.detail } : {}),
+            },
+            ...(readOptionalNumber(input, 'expectedRevision') === undefined
+              ? {}
+              : { expectedRevision: readOptionalNumber(input, 'expectedRevision') }),
+          },
+        )
+        return { ok: true, value: canvas as unknown as JsonValue }
+      }
+      case 'remove': {
+        const canvas = service.removeModule(
+          readString(input, 'canvasId'),
+          readString(input, 'moduleId'),
+          readOptionalNumber(input, 'expectedRevision'),
+        )
+        return { ok: true, value: canvas as unknown as JsonValue }
+      }
+      case 'impact':
+        return {
+          ok: true,
+          value: service.impact(readString(input, 'kind')) as unknown as JsonValue,
+        }
+      case 'hotspot': {
+        const target = isObject(input.target) ? input.target : {}
+        const result = service.markHotspot(
+          readString(input, 'canvasId'),
+          {
+            level: readString(input, 'level') as RiskLevel,
+            reason: readString(input, 'reason'),
+            target: target as unknown as RiskHotspotTarget,
+          },
+          readOptionalNumber(input, 'expectedRevision'),
+        )
+        return { ok: true, value: result as unknown as JsonValue }
+      }
+      default:
+        return {
+          ok: false,
+          error: {
+            code: 'CANVAS_UNKNOWN_ENDPOINT',
+            message: `Unknown canvas endpoint: ${endpoint}.`,
+            details: {},
+          },
+        }
+    }
+  } catch (error) {
+    return { ok: false, error: canvasFailure(error) }
+  }
+}
