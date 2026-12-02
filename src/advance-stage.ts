@@ -15,11 +15,13 @@ import type {
 } from './canvas.js'
 import type { CanvasStore } from './canvas.js'
 import type { Config } from './config.js'
+import type { ExecutorCheckResult, RunEvidence, StageEvidenceRule } from './executors.js'
 import { impactPreviews } from './impacts.js'
 import {
   DESIGN_STAGES,
   isDesignStage,
   missingContractFields,
+  readContractPath,
   requirementsForStage,
   STAGE_LABELS,
 } from './stages.js'
@@ -29,6 +31,8 @@ export const BLOCKING_KINDS = [
   'clarification_required',
   'stage_unknown',
   'canvas_not_found',
+  'executor_failed',
+  'evidence_unavailable',
 ] as const
 
 export type BlockingKind = (typeof BLOCKING_KINDS)[number]
@@ -43,6 +47,8 @@ export interface AdvanceStageInput {
   /** Contract patch. Omit to gate the contract already stored on the canvas. */
   contract?: Record<string, JsonValue>
   canvasId?: string
+  /** DSH tool cancellation signal, forwarded to executor subprocesses. */
+  signal?: AbortSignal
 }
 
 export interface CanvasView {
@@ -67,11 +73,15 @@ export interface AdvanceStageResult {
   blocking: BlockingInfo
   decisionNodes: DecisionNodeView[]
   evidence: EvidenceItem[]
+  /** Raw executor results; empty when the stage has no evidence rules. */
+  executorChecks: ExecutorCheckResult[]
 }
 
 export interface AdvanceStageDeps {
   store: CanvasStore
   config: Config
+  /** Resolves Thor/Magni services. Absent in pure unit tests. */
+  runEvidence?: RunEvidence
 }
 
 /** CCS options for a missing contract field. Mimir will rank these later. */
@@ -116,10 +126,10 @@ export function toDecisionNodeView(node: DecisionNode): DecisionNodeView {
   return view
 }
 
-export function runAdvanceStage(
+export async function runAdvanceStage(
   input: AdvanceStageInput,
   deps: AdvanceStageDeps,
-): AdvanceStageResult {
+): Promise<AdvanceStageResult> {
   const { store, config } = deps
 
   if (!isDesignStage(input.stage)) {
@@ -133,6 +143,7 @@ export function runAdvanceStage(
       },
       decisionNodes: [],
       evidence: [{ kind: 'validation', detail: 'Stage name rejected before touching any canvas.' }],
+      executorChecks: [],
     }
   }
 
@@ -147,6 +158,7 @@ export function runAdvanceStage(
       },
       decisionNodes: [],
       evidence: [{ kind: 'validation', detail: 'Requested canvas was not found; no canvas was created.' }],
+      executorChecks: [],
     }
   }
 
@@ -156,7 +168,16 @@ export function runAdvanceStage(
     canvas = store.setContract(canvas.id, input.contract)
   }
 
-  const required = requirementsForStage(stage, config.stageRequirements)
+  const evidenceRules: StageEvidenceRule[] = config.stageEvidence[stage] ?? []
+  const required = [
+    ...new Set([
+      ...requirementsForStage(stage, config.stageRequirements),
+      ...evidenceRules
+        .filter((rule) => rule.required)
+        .flatMap((rule) => [rule.pathField, rule.inputField])
+        .filter((field): field is string => field !== undefined),
+    ]),
+  ]
   const missing = missingContractFields(canvas.contract, required)
   const present = required.filter((field) => !missing.includes(field))
 
@@ -212,7 +233,137 @@ export function runAdvanceStage(
       },
       decisionNodes: result.decisionNodes.map(toDecisionNodeView),
       evidence,
+      executorChecks: [],
     }
+  }
+
+  const checks: ExecutorCheckResult[] = []
+  if (evidenceRules.length > 0) {
+    if (deps.runEvidence === undefined) {
+      return {
+        passed: false,
+        stage: input.stage,
+        clarificationRequired: false,
+        canvas: toCanvasView(canvas),
+        blocking: {
+          kind: 'evidence_unavailable',
+          reason: `Stage ${input.stage} requires executor evidence, but no executor service is available. Mount Thor/Magni and retry.`,
+        },
+        decisionNodes: [],
+        evidence,
+        executorChecks: [],
+      }
+    }
+
+    const enclosure = readContractPath(canvas.contract, 'enclosure')
+    const enclosureRequest =
+      typeof enclosure === 'object' && enclosure !== null && !Array.isArray(enclosure)
+        ? { enclosure }
+        : {}
+
+    const pairs: { rule: StageEvidenceRule; check: ExecutorCheckResult }[] = []
+
+    for (const rule of evidenceRules) {
+      const rawPath =
+        rule.pathField === undefined
+          ? undefined
+          : readContractPath(canvas.contract, rule.pathField)
+      const rawInput =
+        rule.inputField === undefined
+          ? undefined
+          : readContractPath(canvas.contract, rule.inputField)
+      const hasPath = typeof rawPath === 'string' && rawPath.trim().length > 0
+      const hasInput =
+        typeof rawInput === 'object' && rawInput !== null && !Array.isArray(rawInput)
+
+      // Optional checks only run when their input is present.
+      if (!rule.required && !hasPath && !hasInput) continue
+
+      const request = {
+        path: hasPath ? (rawPath as string) : '',
+        ...(hasInput ? { input: rawInput as Record<string, JsonValue> } : {}),
+        ...enclosureRequest,
+      }
+
+      let check: ExecutorCheckResult
+      try {
+        check = await deps.runEvidence(rule, request, input.signal)
+      } catch (error) {
+        if (input.signal?.aborted) input.signal.throwIfAborted()
+        check = {
+          executor: rule.executor,
+          check: rule.check,
+          tool: `${rule.executor}_${rule.check}`,
+          passed: false,
+          library_version: 'unknown',
+          errors: [
+            {
+              code: 'EXECUTOR_UNAVAILABLE',
+              message: error instanceof Error ? error.message : String(error),
+            },
+          ],
+          evidence: [],
+          details: {},
+        }
+      }
+      checks.push(check)
+      pairs.push({ rule, check })
+      evidence.push({
+        kind: `executor:${rule.check}`,
+        detail: `${check.tool} ${check.passed ? 'passed' : 'failed'}${
+          check.errors.length > 0
+            ? ` [${check.errors.map((item) => item.code).join(', ')}]`
+            : ''
+        }; library_version=${check.library_version}.`,
+      })
+    }
+
+    const hotspotPath = (rule: StageEvidenceRule): string =>
+      rule.pathField ?? rule.inputField ?? `${input.stage}.${rule.check}`
+
+    const blocking = pairs.filter((pair) => pair.rule.required && !pair.check.passed)
+    if (blocking.length > 0) {
+      for (const { rule, check } of blocking) {
+        deps.store.markHotspot(canvas.id, {
+          level: rule.level,
+          reason: `${rule.check.toUpperCase()} 未通过（${
+            check.errors.map((item) => item.code).join(', ') || 'UNKNOWN'
+          }），阻断 ${input.stage} 阶段。`,
+          target: { kind: 'contract-field', path: hotspotPath(rule) },
+        })
+      }
+      const failedSnapshot = deps.store.get(canvas.id)
+      return {
+        passed: false,
+        stage: input.stage,
+        clarificationRequired: false,
+        canvas: toCanvasView(failedSnapshot),
+        blocking: {
+          kind: 'executor_failed',
+          reason: `Executor evidence failed for ${input.stage}: ${blocking
+            .map(({ rule, check }) => {
+              const codes = check.errors.map((item) => item.code).join(', ')
+              return `${rule.check}${codes ? ` (${codes})` : ''}`
+            })
+            .join('; ')}.`,
+        },
+        decisionNodes: [],
+        evidence,
+        executorChecks: checks,
+      }
+    }
+
+    for (const { rule, check } of pairs) {
+      if (rule.required || check.passed) continue
+      deps.store.markHotspot(canvas.id, {
+        level: rule.level,
+        reason: `${rule.check.toUpperCase()} 软约束未通过（${
+          check.errors.map((item) => item.code).join(', ') || 'UNKNOWN'
+        }），请复核 ${input.stage} 阶段。`,
+        target: { kind: 'contract-field', path: hotspotPath(rule) },
+      })
+    }
+    canvas = deps.store.get(canvas.id)
   }
 
   let snapshot = canvas
@@ -240,5 +391,6 @@ export function runAdvanceStage(
     },
     decisionNodes: [],
     evidence,
+    executorChecks: checks,
   }
 }

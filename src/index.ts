@@ -11,6 +11,16 @@ import './events.js'
 import { CanvasStore } from './canvas.js'
 import { Config } from './config.js'
 import {
+  ELECTRICAL_SERVICE,
+  MECHANICAL_SERVICE,
+  normalizeExecutorResult,
+  type ElectricalServiceLike,
+  type ExecutorCheckResult,
+  type EvidenceRequest,
+  type MechanicalServiceLike,
+  type StageEvidenceRule,
+} from './executors.js'
+import {
   createAdvanceStageTool,
   createGetCanvasTool,
   createResolveCanvasTool,
@@ -84,6 +94,27 @@ export type {
 export { CANVAS_MUTATION_OUTPUT_SCHEMA, CANVAS_SNAPSHOT_SCHEMA } from './schemas.js'
 
 export type { CanvasEventAction, HermodCanvasEvent } from './events.js'
+export {
+  EVIDENCE_CHECKS,
+  EVIDENCE_EXECUTORS,
+  EVIDENCE_LEVELS,
+  ELECTRICAL_SERVICE,
+  MECHANICAL_SERVICE,
+  normalizeExecutorResult,
+} from './executors.js'
+export type {
+  ElectricalServiceLike,
+  EvidenceCheckKind,
+  EvidenceExecutor,
+  EvidenceLevel,
+  EvidenceRequest,
+  ExecutorCheckResult,
+  ExecutorError,
+  ExecutorEvidenceItem,
+  MechanicalServiceLike,
+  RunEvidence,
+  StageEvidenceRule,
+} from './executors.js'
 
 export { KNOWLEDGE_SERVICE } from './recommendation.js'
 export type {
@@ -118,9 +149,77 @@ export function apply(ctx: Context, config: Config): void {
     store = new CanvasStore({ warn })
   }
   logger.info('canvas store path=%s', store.path ?? 'memory-only')
+  const noSignal = new AbortController().signal
+  const runEvidence = async (
+    rule: StageEvidenceRule,
+    request: EvidenceRequest,
+    signal?: AbortSignal,
+  ): Promise<ExecutorCheckResult> => {
+    const effectiveSignal = signal ?? noSignal
+    try {
+      let raw: unknown
+      if (rule.executor === 'thor') {
+        const service = ctx.get(ELECTRICAL_SERVICE) as Partial<ElectricalServiceLike> | undefined
+        if (
+          service === undefined ||
+          typeof service.runErc !== 'function' ||
+          typeof service.runDrc !== 'function'
+        ) {
+          throw new Error('hermodElectrical service is not mounted (Thor missing).')
+        }
+        raw =
+          rule.check === 'erc'
+            ? await service.runErc({ projectPath: request.path }, effectiveSignal)
+            : await service.runDrc({ projectPath: request.path }, effectiveSignal)
+      } else {
+        const service = ctx.get(MECHANICAL_SERVICE) as Partial<MechanicalServiceLike> | undefined
+        if (
+          service === undefined ||
+          typeof service.geometryCheck !== 'function' ||
+          typeof service.feaCheck !== 'function' ||
+          typeof service.thermalCheck !== 'function'
+        ) {
+          throw new Error('hermodMechanical service is not mounted (Magni missing).')
+        }
+        if (rule.check === 'geometry') {
+          raw = await service.geometryCheck(
+            {
+              parts: [{ id: 'assembly', stepPath: request.path }],
+              ...(request.enclosure === undefined ? {} : { enclosure: request.enclosure }),
+            },
+            effectiveSignal,
+          )
+        } else if (rule.check === 'fea') {
+          raw = await service.feaCheck(request.input ?? {}, effectiveSignal)
+        } else {
+          raw = await service.thermalCheck(request.input ?? {}, effectiveSignal)
+        }
+      }
+      return normalizeExecutorResult(rule, raw)
+    } catch (error) {
+      if (effectiveSignal.aborted) effectiveSignal.throwIfAborted()
+      return {
+        executor: rule.executor,
+        check: rule.check,
+        tool: `${rule.executor}_${rule.check}`,
+        passed: false,
+        library_version: 'unknown',
+        errors: [
+          {
+            code: 'EXECUTOR_UNAVAILABLE',
+            message: error instanceof Error ? error.message : String(error),
+          },
+        ],
+        evidence: [],
+        details: {},
+      }
+    }
+  }
+
   const deps: HeimdallToolDeps = {
     store,
     config,
+    runEvidence,
     onCanvasEvent: (event) => ctx.emit('hermod/canvas-event', event),
     recommend: async (request) => {
       const knowledge = ctx.get(KNOWLEDGE_SERVICE) as Partial<KnowledgeService> | undefined

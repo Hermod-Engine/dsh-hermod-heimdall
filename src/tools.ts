@@ -16,6 +16,7 @@ import {
   toDecisionNodeView,
 } from './advance-stage.js'
 import type { RecommendationRequest, RecommendationResult } from './recommendation.js'
+import type { RunEvidence } from './executors.js'
 import { CANVAS_STATES, EXECUTORS, IMPACT_LEVELS } from './canvas.js'
 import { CANVAS_MUTATION_OUTPUT_SCHEMA } from './schemas.js'
 import { DESIGN_STAGES } from './stages.js'
@@ -28,6 +29,8 @@ export interface HeimdallToolDeps {
   onCanvasEvent?: (event: HermodCanvasEvent) => void
   /** Mimir's hermodKnowledge service; absent when Mimir is not mounted. */
   recommend?: (request: RecommendationRequest) => Promise<RecommendationResult | undefined>
+  /** Thor/Magni evidence resolver; absent in pure unit tests. */
+  runEvidence?: RunEvidence
 }
 
 /** @deprecated Use HeimdallToolDeps. */
@@ -81,7 +84,7 @@ export function createAdvanceStageTool(deps: HeimdallToolDeps): ToolDefinition {
   return defineTool({
     name: 'hermod_advance_stage',
     description:
-      'Advance a Hermod design stage (proposal, sourcing, electrical, mechanical, cross_domain, debug) against its contract. Returns structured gate evidence. When required contract fields are missing, it returns clarification_required with CCS decision nodes instead of a hard error; open a canvas by omitting canvasId, and omit contract to gate the contract already stored on the canvas.',
+      'Advance a Hermod design stage (proposal, sourcing, electrical, mechanical, cross_domain, debug) against its contract. Returns structured gate evidence. When required contract fields are missing, it returns clarification_required with CCS decision nodes instead of a hard error. Electrical and mechanical stages also run real Thor/Magni evidence checks; required failures return executor_failed and mark Critical hotspots. Open a canvas by omitting canvasId, and omit contract to gate the contract already stored on the canvas.',
     parameters: {
       stage: {
         type: 'string',
@@ -194,6 +197,51 @@ export function createAdvanceStageTool(deps: HeimdallToolDeps): ToolDefinition {
               },
             },
           },
+          executorChecks: {
+            type: 'array',
+            required: true,
+            items: {
+              type: 'object',
+              additionalProperties: false,
+              properties: {
+                executor: { type: 'string', required: true, enum: EXECUTORS },
+                check: { type: 'string', required: true },
+                tool: { type: 'string', required: true },
+                passed: { type: 'boolean', required: true },
+                library_version: { type: 'string', required: true },
+                errors: {
+                  type: 'array',
+                  required: true,
+                  items: {
+                    type: 'object',
+                    additionalProperties: false,
+                    properties: {
+                      code: { type: 'string', required: true },
+                      message: { type: 'string', required: true },
+                      refDes: { type: 'string' },
+                    },
+                  },
+                },
+                evidence: {
+                  type: 'array',
+                  required: true,
+                  items: {
+                    type: 'object',
+                    additionalProperties: false,
+                    properties: {
+                      kind: { type: 'string', required: true },
+                      detail: { type: 'string', required: true },
+                    },
+                  },
+                },
+                details: {
+                  type: 'object',
+                  required: true,
+                  additionalProperties: true,
+                },
+              },
+            },
+          },
         },
       },
       render(_args, value) {
@@ -211,21 +259,27 @@ export function createAdvanceStageTool(deps: HeimdallToolDeps): ToolDefinition {
         const missing = value.blocking.missingFields?.length
           ? ` Missing: ${value.blocking.missingFields.join(', ')}.`
           : ''
+        const checks = value.executorChecks?.length
+          ? ` Checks: ${value.executorChecks
+              .map((check) => `${check.check}=${check.passed ? 'pass' : 'fail'}`)
+              .join(', ')}.`
+          : ''
         return [
           {
             type: 'text',
-            text: `BLOCKED ${value.stage}: ${value.blocking.reason}${missing} ${location}. Decision nodes: ${value.decisionNodes.length}.`,
+            text: `BLOCKED ${value.stage}: ${value.blocking.reason}${missing} ${location}. Decision nodes: ${value.decisionNodes.length}.${checks}`,
           },
         ]
       },
     },
     async execute(args, exec) {
       exec.signal.throwIfAborted()
-      let result = runAdvanceStage(
+      let result = await runAdvanceStage(
         {
           stage: args.stage,
           ...(args.contract === undefined ? {} : { contract: args.contract }),
           ...(args.canvasId === undefined ? {} : { canvasId: args.canvasId }),
+          signal: exec.signal,
         },
         deps,
       )

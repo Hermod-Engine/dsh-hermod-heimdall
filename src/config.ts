@@ -1,7 +1,57 @@
 import { join } from 'node:path'
 import Schema from '@deepseek-ai/schemastery'
+import {
+  EVIDENCE_CHECKS,
+  EVIDENCE_EXECUTORS,
+  EVIDENCE_LEVELS,
+  type StageEvidenceRule,
+} from './executors.js'
 import { DEFAULT_IMPACT_RULES, type ImpactRule } from './impacts.js'
 import { DEFAULT_STAGE_REQUIREMENTS, DESIGN_STAGES } from './stages.js'
+
+export const DEFAULT_STAGE_EVIDENCE: Record<string, StageEvidenceRule[]> = {
+  electrical: [
+    {
+      executor: 'thor',
+      check: 'erc',
+      pathField: 'schematicPath',
+      required: true,
+      level: 'Critical',
+    },
+    {
+      executor: 'thor',
+      check: 'drc',
+      pathField: 'boardPath',
+      required: true,
+      level: 'Critical',
+    },
+  ],
+  mechanical: [
+    {
+      executor: 'magni',
+      check: 'geometry',
+      pathField: 'stepPath',
+      required: true,
+      level: 'Critical',
+    },
+  ],
+  cross_domain: [
+    {
+      executor: 'magni',
+      check: 'fea',
+      inputField: 'fea',
+      required: false,
+      level: 'Warning',
+    },
+    {
+      executor: 'magni',
+      check: 'thermal',
+      inputField: 'thermal',
+      required: false,
+      level: 'Warning',
+    },
+  ],
+}
 
 const DEFAULT_CANVAS_PATH = join(
   process.env.DSH_HOME ?? '.hermod',
@@ -19,11 +69,22 @@ export interface Config {
   recommendations: boolean
   /** JSON file backing the canvas store across DSH restarts. */
   canvasPath: string
+  /** Executor checks Heimdall runs before a stage may advance. */
+  stageEvidence: Record<string, StageEvidenceRule[]>
 }
 
 const ImpactPreviewSchema = Schema.object({
   executor: Schema.union(['thor', 'magni']).required(),
   check: Schema.string().required(),
+})
+
+const StageEvidenceRuleSchema = Schema.object({
+  executor: Schema.union(EVIDENCE_EXECUTORS).required(),
+  check: Schema.union(EVIDENCE_CHECKS).required(),
+  pathField: Schema.string(),
+  inputField: Schema.string(),
+  required: Schema.boolean().default(true),
+  level: Schema.union(EVIDENCE_LEVELS).default('Critical'),
 })
 
 const ImpactRuleSchema = Schema.object({
@@ -40,4 +101,7 @@ export const Config: Schema<Config> = Schema.object({
   impactRules: Schema.array(ImpactRuleSchema).default(structuredClone(DEFAULT_IMPACT_RULES)),
   recommendations: Schema.boolean().default(true),
   canvasPath: Schema.string().default(DEFAULT_CANVAS_PATH),
+  stageEvidence: Schema.dict(Schema.array(StageEvidenceRuleSchema)).default(
+    structuredClone(DEFAULT_STAGE_EVIDENCE),
+  ),
 })

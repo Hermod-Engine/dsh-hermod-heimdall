@@ -15,6 +15,7 @@ const CONFIG: Config = {
   impactRules: structuredClone(DEFAULT_IMPACT_RULES),
   recommendations: true,
   canvasPath: join(mkdtempSync(join(tmpdir(), 'heimdall-register-')), 'canvases.json'),
+  stageEvidence: {},
 }
 
 function registerWithFakeContext(): ToolDefinition[] {

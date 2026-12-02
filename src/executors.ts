@@ -1,0 +1,147 @@
+/**
+ * Structural contracts for executor evidence used by the stage gate.
+ *
+ * Heimdall never imports Thor/Magni source; it resolves their Cordis services
+ * by key and only relies on this JSON shape.
+ */
+
+import type { JsonValue } from './canvas.js'
+
+export const ELECTRICAL_SERVICE = 'hermodElectrical'
+export const MECHANICAL_SERVICE = 'hermodMechanical'
+
+export const EVIDENCE_EXECUTORS = ['thor', 'magni'] as const
+export type EvidenceExecutor = (typeof EVIDENCE_EXECUTORS)[number]
+
+export const EVIDENCE_CHECKS = ['erc', 'drc', 'geometry', 'fea', 'thermal'] as const
+export type EvidenceCheckKind = (typeof EVIDENCE_CHECKS)[number]
+
+export const EVIDENCE_LEVELS = ['Critical', 'Warning'] as const
+export type EvidenceLevel = (typeof EVIDENCE_LEVELS)[number]
+
+export interface StageEvidenceRule {
+  executor: EvidenceExecutor
+  check: EvidenceCheckKind
+  /** Contract field holding the schematic, board, or STEP path. */
+  pathField?: string
+  /** Contract field holding a structured FEA/thermal request object. */
+  inputField?: string
+  /** A required failure blocks the stage; optional failures are advisory. */
+  required: boolean
+  /** Hotspot level created when the check fails. */
+  level: EvidenceLevel
+}
+
+export interface ExecutorError {
+  code: string
+  message: string
+  refDes?: string
+}
+
+export interface ExecutorEvidenceItem {
+  kind: string
+  detail: string
+}
+
+/** Normalized evidence returned by Thor/Magni services. */
+export interface ExecutorCheckResult {
+  executor: EvidenceExecutor
+  check: EvidenceCheckKind
+  tool: string
+  passed: boolean
+  library_version: string
+  errors: ExecutorError[]
+  evidence: ExecutorEvidenceItem[]
+  details: Record<string, JsonValue>
+}
+
+export interface EvidenceRequest {
+  /** Resolved path from the rule's `pathField`; empty for structured checks. */
+  path: string
+  /** Structured request from the rule's `inputField` (FEA/thermal). */
+  input?: Record<string, JsonValue>
+  /** Enclosure description from the contract, for geometry checks. */
+  enclosure?: unknown
+}
+
+export type RunEvidence = (
+  rule: StageEvidenceRule,
+  request: EvidenceRequest,
+  signal?: AbortSignal,
+) => Promise<ExecutorCheckResult>
+
+/** Validate an executor service payload without importing its source types. */
+export function normalizeExecutorResult(
+  rule: StageEvidenceRule,
+  raw: unknown,
+): ExecutorCheckResult {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+    throw new TypeError(`${rule.executor}.${rule.check} returned a non-object result.`)
+  }
+  const value = raw as Record<string, unknown>
+  if (
+    typeof value.passed !== 'boolean' ||
+    typeof value.tool !== 'string' ||
+    typeof value.library_version !== 'string' ||
+    !Array.isArray(value.errors) ||
+    !Array.isArray(value.evidence)
+  ) {
+    throw new TypeError(`${rule.executor}.${rule.check} returned an invalid evidence envelope.`)
+  }
+
+  const errors = value.errors.map((entry) => {
+    if (typeof entry !== 'object' || entry === null) {
+      throw new TypeError(`${rule.executor}.${rule.check} returned an invalid error entry.`)
+    }
+    const error = entry as Record<string, unknown>
+    if (typeof error.code !== 'string' || typeof error.message !== 'string') {
+      throw new TypeError(`${rule.executor}.${rule.check} returned an invalid error entry.`)
+    }
+    return {
+      code: error.code,
+      message: error.message,
+      ...(typeof error.refDes === 'string' ? { refDes: error.refDes } : {}),
+    }
+  })
+
+  const evidence = value.evidence.map((entry) => {
+    if (typeof entry !== 'object' || entry === null) {
+      throw new TypeError(`${rule.executor}.${rule.check} returned an invalid evidence entry.`)
+    }
+    const item = entry as Record<string, unknown>
+    if (typeof item.kind !== 'string' || typeof item.detail !== 'string') {
+      throw new TypeError(`${rule.executor}.${rule.check} returned an invalid evidence entry.`)
+    }
+    return { kind: item.kind, detail: item.detail }
+  })
+
+  const details =
+    typeof value.details === 'object' && value.details !== null && !Array.isArray(value.details)
+      ? (value.details as Record<string, JsonValue>)
+      : {}
+
+  return {
+    executor: rule.executor,
+    check: rule.check,
+    tool: value.tool,
+    passed: value.passed,
+    library_version: value.library_version,
+    errors,
+    evidence,
+    details,
+  }
+}
+
+export interface ElectricalServiceLike {
+  runErc(request: { projectPath: string }, signal: AbortSignal): Promise<unknown>
+  runDrc(request: { projectPath: string }, signal: AbortSignal): Promise<unknown>
+}
+
+export interface MechanicalServiceLike {
+  geometryCheck(
+    request: { parts: unknown[]; enclosure?: unknown },
+    signal: AbortSignal,
+  ): Promise<unknown>
+  feaCheck(input: unknown, signal: AbortSignal): Promise<unknown>
+  thermalCheck(input: unknown, signal: AbortSignal): Promise<unknown>
+}

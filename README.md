@@ -2,7 +2,7 @@
 
 Hermod 的编排与门禁插件：维护设计阶段状态机、校验阶段契约、生成 CCS 决策节点，并维护画布状态。它不包含任何电子或机械设计逻辑。
 
-## 当前状态（Milestone 4）
+## 当前状态（Milestone 7）
 
 - DSH/Cordis 插件骨架：`name = 'hermod-heimdall'`，`inject = ['tools']`
 - 4 个工具：`hermod_advance_stage`、`hermod_get_canvas`、`hermod_resolve_decision`、`hermod_resolve_canvas`
@@ -14,6 +14,8 @@ Hermod 的编排与门禁插件：维护设计阶段状态机、校验阶段契�
 - 发布 `hermod/canvas-event` 供 Kvasir 留痕；`DecisionResolution` 可供 Mimir 后续推荐
 - `CanvasStore` 默认原子持久化到 `$DSH_HOME/hermod-canvases.json`（无 `DSH_HOME` 时 `.hermod/hermod-canvases.json`），DSH 重启后画布、契约、决策解答、风险热点与历史均可恢复
 - 持久化文件损坏时插件启动日志报错并**禁用本次会话的持久化**，不会覆盖未知数据；单个非法画布条目会被跳过并告警，合法条目照常加载
+- 执行器证据门禁：`electrical` 阶段由 Heimdall 真实调用 Thor 的 ERC/DRC，`mechanical` 阶段真实调用 Magni 的 STEP 几何检查；失败阻断推进并自动生成 `Critical` 热点
+- 执行器服务按 key 解析：`hermodElectrical`（Thor）与 `hermodMechanical`（Magni），Heimdall 不 import 下游源码，只校验统一证据信封
 
 ## 与 DSH 平台的契约
 
@@ -111,6 +113,29 @@ Heimdall 在生成决策节点后，通过 `ctx.get('hermodKnowledge')` 调用 M
 
 `recommendations: true` 控制是否调用 Mimir；默认开启。
 
+## 执行器证据门禁
+
+`stageEvidence` 把阶段推进与真实执行器结果绑定：
+
+| 阶段 | 检查 | 路径字段 | 默认 |
+|---|---|---|---|
+| `electrical` | `thor.runErc` | `schematicPath` | required / Critical |
+| `electrical` | `thor.runDrc` | `boardPath` | required / Critical |
+| `mechanical` | `magni.geometryCheck` | `stepPath` | required / Critical |
+| `cross_domain` | `magni.feaCheck` | `fea`（结构化入参） | optional / Warning |
+| `cross_domain` | `magni.thermalCheck` | `thermal`（结构化入参） | optional / Warning |
+
+流程：
+
+1. 路径字段并入该阶段的必填契约；缺失时仍走 CCS 澄清，生成决策节点；
+2. 字段齐备后通过 `ctx.get('hermodElectrical')` / `ctx.get('hermodMechanical')` 真实调用执行器（不支持由 LLM 传入“已完成”结论）；
+3. 任一 required 检查失败 → `blocking.kind = 'executor_failed'`，画布保持 `Draft`，失败检查在对应路径字段上生成 `Critical` 热点（相同热点自动去重）；
+4. 可选检查（`required: false`）只在对应字段存在时运行，失败只生成 `Warning` 热点，不阻断；`cross_domain` 的 `fea` / `thermal` 即走此路径；
+5. 执行器服务未挂载 → `blocking.kind = 'evidence_unavailable'`，不会静默放行；
+6. 全部通过后才 `Proposed`，`executorChecks` 随工具输出返回，包含 `library_version`、错误码与原始证据。
+
+真实 DSH 验证：`electrical`（ERC+DRC）与 `mechanical`（STEP 几何）均真实通过；短路板使 `electrical` 返回 `executor_failed`、画布保持 `Draft`、`boardPath` 生成 `Critical` 热点；同一失败重试不会重复热点。
+
 ## 事件
 
 ```ts
@@ -131,6 +156,7 @@ interface HermodCanvasEvent {
 | `stageRequirements` | 见 `src/stages.ts` | 每个阶段要求的契约字段（支持 `a.b` 点路径） |
 | `autoPropose` | `true` | 契约通过后自动把画布从 `Draft` 推进到 `Proposed` |
 | `impactRules` | 见 `src/impacts.ts` | 决策选项的下游执行器预览规则 |
+| `stageEvidence` | `electrical`: ERC+DRC；`mechanical`: geometry；`cross_domain`: FEA+thermal（可选） | 阶段执行器证据规则（`executor` / `check` / `pathField` 或 `inputField` / `required` / `level`） |
 
 ## 开发
 
@@ -163,7 +189,8 @@ npx @deepseek-ai/dsh@0.2.2-rc.5 --profile web --patch /tmp/hermod.cordis.yml --n
 - `src/canvas.ts` — 画布类型、状态机、契约合并/点路径写入、热点排序
 - `src/stages.ts` — 阶段词汇与默认契约要求
 - `src/impacts.ts` — 下游影响预览规则
-- `src/advance-stage.ts` — 门禁核心逻辑（无传输依赖）
+- `src/advance-stage.ts` — 门禁核心逻辑（契约校验 + 执行器证据，无传输依赖）
+- `src/executors.ts` — 执行器服务 key、证据规则类型与证据信封校验
 - `src/schemas.ts` — 共享输出 Schema
 - `src/tools.ts` — 4 个工具与模型可见渲染
 - `src/events.ts` — `hermod/canvas-event` 契约

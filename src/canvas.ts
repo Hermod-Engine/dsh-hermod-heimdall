@@ -596,6 +596,44 @@ export class CanvasStore {
     }
   }
 
+  /**
+   * Mark a risk hotspot. Identical level/reason/target pairs are deduplicated
+   * so retrying a failed gate does not pile up duplicate pins.
+   */
+  markHotspot(
+    canvasId: string,
+    input: { level: RiskLevel; reason: string; target: RiskHotspotTarget },
+  ): RiskHotspot {
+    const canvas = this.#require(canvasId)
+    const existing = canvas.riskHotspots.find(
+      (hotspot) =>
+        hotspot.level === input.level &&
+        hotspot.reason === input.reason &&
+        JSON.stringify(hotspot.target) === JSON.stringify(input.target),
+    )
+    if (existing) return clone(existing)
+
+    const at = this.#now()
+    const hotspot: RiskHotspot = {
+      id: `rh_${this.#newId()}`,
+      level: input.level,
+      reason: input.reason,
+      target: clone(input.target),
+      createdAt: at,
+    }
+    canvas.riskHotspots.push(hotspot)
+    canvas.history.push({
+      at,
+      reason: 'hotspot-marked',
+      from: canvas.state,
+      to: canvas.state,
+    })
+    canvas.revision += 1
+    canvas.updatedAt = at
+    this.#persist()
+    return clone(hotspot)
+  }
+
   /** Move a validated contract from Draft to Proposed. */
   propose(canvasId: string): CanvasSnapshot {
     const canvas = this.#require(canvasId)

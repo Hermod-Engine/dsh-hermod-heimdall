@@ -44,6 +44,7 @@ function makeConfig(overrides: Partial<Config> = {}): Config {
     impactRules: structuredClone(DEFAULT_IMPACT_RULES),
     recommendations: true,
     canvasPath: join(mkdtempSync(join(tmpdir(), 'heimdall-ccs-')), 'canvases.json'),
+    stageEvidence: {},
     ...overrides,
   }
 }
