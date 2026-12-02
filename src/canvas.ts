@@ -149,6 +149,7 @@ export const CANVAS_HISTORY_REASONS = [
   'decision-resolved',
   'recommendation-applied',
   'hotspot-marked',
+  'gate-run',
   'graph-updated',
   'revised',
   'proposed',
@@ -176,9 +177,34 @@ export interface CanvasSnapshot {
   graph: CanvasGraph
   decisionNodes: DecisionNode[]
   riskHotspots: RiskHotspot[]
+  /** Latest deterministic gate report per stage, for evidence cards. */
+  gateReports: CanvasGateReport[]
   history: CanvasHistoryEntry[]
   createdAt: string
   updatedAt: string
+}
+
+/** One executor check as persisted on the canvas for evidence cards. */
+export interface CanvasGateCheck {
+  executor: 'thor' | 'magni'
+  check: string
+  tool: string
+  passed: boolean
+  library_version: string
+  errors: { code: string; message: string; refDes?: string }[]
+  evidence: { kind: string; detail: string }[]
+  details: Record<string, JsonValue>
+}
+
+/** Deterministic result of one stage gate, kept as canvas evidence. */
+export interface CanvasGateReport {
+  stage: DesignStage
+  at: string
+  passed: boolean
+  blockingKind: string
+  blockingReason?: string
+  checks: CanvasGateCheck[]
+  evidence: { kind: string; detail: string }[]
 }
 
 export interface ClarificationDraft {
@@ -862,6 +888,29 @@ export class CanvasStore {
     return clone(hotspot)
   }
 
+  /**
+   * Persist the latest deterministic gate report for a stage. Older reports for
+   * the same stage are replaced so evidence cards always show current results.
+   */
+  recordGateReport(canvasId: string, report: CanvasGateReport): CanvasSnapshot {
+    const canvas = this.#require(canvasId)
+    const entry = clone(report)
+    const index = canvas.gateReports.findIndex((item) => item.stage === report.stage)
+    if (index === -1) canvas.gateReports.push(entry)
+    else canvas.gateReports[index] = entry
+
+    canvas.history.push({
+      at: report.at,
+      reason: 'gate-run',
+      from: canvas.state,
+      to: canvas.state,
+    })
+    canvas.revision += 1
+    canvas.updatedAt = report.at
+    this.#persist()
+    return clone(canvas)
+  }
+
   /** Move a validated contract from Draft to Proposed. */
   propose(canvasId: string): CanvasSnapshot {
     const canvas = this.#require(canvasId)
@@ -1059,8 +1108,7 @@ function isRiskHotspot(value: unknown): boolean {
   return false
 }
 
-function isHistoryEntry(value: unknown): boolean {
-  if (!isObject(value)) return false
+function isHistoryEntry(value: unknown): boolean {  if (!isObject(value)) return false
   return (
     typeof value.at === 'string' &&
     typeof value.reason === 'string' &&
