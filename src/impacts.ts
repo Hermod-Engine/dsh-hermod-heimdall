@@ -79,38 +79,39 @@ export const DEFAULT_MODULE_IMPACT_RULES: ModuleImpactRule[] = [
   {
     kind: 'mcu',
     previews: [
-      { executor: 'thor', check: 'thor_lint_bom' },
-      { executor: 'thor', check: 'thor_export_step' },
-      { executor: 'magni', check: 'magni_interference_check' },
+      { executor: 'thor', check: 'erc' },
+      { executor: 'thor', check: 'drc' },
+      { executor: 'magni', check: 'geometry' },
     ],
   },
   {
     kind: 'power',
     previews: [
-      { executor: 'thor', check: 'thor_check_environment' },
-      { executor: 'thor', check: 'thor_export_step' },
-      { executor: 'magni', check: 'magni_interference_check' },
+      { executor: 'thor', check: 'erc' },
+      { executor: 'thor', check: 'drc' },
+      { executor: 'magni', check: 'geometry' },
     ],
   },
   {
     kind: 'usb',
     previews: [
-      { executor: 'thor', check: 'thor_export_step' },
-      { executor: 'magni', check: 'magni_interference_check' },
+      { executor: 'thor', check: 'erc' },
+      { executor: 'thor', check: 'drc' },
+      { executor: 'magni', check: 'geometry' },
     ],
   },
   {
     kind: 'sensor',
     previews: [
-      { executor: 'thor', check: 'thor_lint_bom' },
-      { executor: 'magni', check: 'magni_interference_check' },
+      { executor: 'thor', check: 'erc' },
+      { executor: 'magni', check: 'geometry' },
     ],
   },
   {
     kind: 'storage',
     previews: [
-      { executor: 'thor', check: 'thor_export_step' },
-      { executor: 'magni', check: 'magni_interference_check' },
+      { executor: 'thor', check: 'drc' },
+      { executor: 'magni', check: 'geometry' },
     ],
   },
 ]

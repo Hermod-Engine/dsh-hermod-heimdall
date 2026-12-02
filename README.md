@@ -83,7 +83,7 @@ Heimdall 通过 `ctx.provide('hermodCanvas', ...)` 暴露 `HermodCanvasService`�
 - `electrical.netlist` → `thor/thor_export_step`
 - `mechanical.enclosure` / `mounting` → `magni/magni_interference_check`
 
-默认规则见 `src/impacts.ts`，可通过配置 `impactRules` 覆盖。模块拖放预览使用 `moduleImpactRules`（按 `kind` 映射，如 `mcu → thor/thor_lint_bom + thor/thor_export_step + magni/magni_interference_check`），通过 `canvas.impact` 读取。
+默认规则见 `src/impacts.ts`，可通过配置 `impactRules` 覆盖。模块拖放预览使用 `moduleImpactRules`（按 `kind` 映射到**门禁检查名**，如 `mcu → thor/erc + thor/drc + magni/geometry`），通过 `canvas.impact` 读取；画布用同一组检查名把证据卡与模块类型联动高亮。
 
 ## Mimir 推荐
 
