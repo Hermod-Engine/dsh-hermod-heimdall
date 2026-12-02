@@ -56,6 +56,19 @@ export interface CanvasGateOutcome {
   report: CanvasGateReport
 }
 
+/** Real STEP geometry tessellated for the canvas viewer. */
+export interface CanvasMeshOutcome {
+  stepPath: string
+  libraryVersion: string
+  vertexCount: number
+  triangleCount: number
+  truncatedTriangles: number
+  tolerance: number
+  bounds: { min: [number, number, number]; max: [number, number, number] }
+  vertices: number[]
+  indices: number[]
+}
+
 /** Gate callback wired by Heimdall's plugin entry to the shared stage runner. */
 export type CanvasGateRunner = (input: {
   canvasId: string
@@ -63,6 +76,66 @@ export type CanvasGateRunner = (input: {
   contract?: Record<string, JsonValue>
   signal?: AbortSignal
 }) => Promise<AdvanceStageResult>
+
+/** Mesh callback wired by Heimdall's plugin entry to Magni. */
+export type CanvasMeshRunner = (input: {
+  stepPath: string
+  tolerance?: number
+  maxTriangles?: number
+  signal?: AbortSignal
+}) => Promise<unknown>
+
+function isFiniteNumberArray(value: unknown): value is number[] {
+  return Array.isArray(value) && value.every((item) => typeof item === 'number' && Number.isFinite(item))
+}
+
+function isVec3(value: unknown): value is [number, number, number] {
+  return Array.isArray(value) && value.length === 3 && isFiniteNumberArray(value)
+}
+
+function toMeshOutcome(stepPath: string, raw: unknown): CanvasMeshOutcome {
+  if (!isObject(raw)) {
+    throw new CanvasError('CANVAS_MESH_UNAVAILABLE', 'Magni returned no mesh payload.')
+  }
+  const details = isObject(raw.details) ? raw.details : {}
+  if (raw.passed !== true) {
+    const errors = Array.isArray(raw.errors) ? raw.errors : []
+    const codes = errors
+      .map((item) => (isObject(item) && typeof item.code === 'string' ? item.code : ''))
+      .filter((code) => code.length > 0)
+    throw new CanvasError(
+      'CANVAS_MESH_UNAVAILABLE',
+      `Magni mesh export failed${codes.length > 0 ? ` (${codes.join(', ')})` : ''}.`,
+    )
+  }
+  const bounds = details.bounds
+  if (
+    !isObject(bounds) ||
+    !isVec3(bounds.min) ||
+    !isVec3(bounds.max) ||
+    !isFiniteNumberArray(details.vertices) ||
+    !isFiniteNumberArray(details.indices) ||
+    typeof details.triangleCount !== 'number' ||
+    typeof details.vertexCount !== 'number'
+  ) {
+    throw new CanvasError(
+      'CANVAS_MESH_UNAVAILABLE',
+      'Magni mesh payload is missing vertices, indices or bounds.',
+    )
+  }
+  return {
+    stepPath,
+    libraryVersion: typeof raw.library_version === 'string' ? raw.library_version : 'unknown',
+    vertexCount: details.vertexCount,
+    triangleCount: details.triangleCount,
+    truncatedTriangles:
+      typeof details.truncatedTriangles === 'number' ? details.truncatedTriangles : 0,
+    tolerance: typeof details.tolerance === 'number' ? details.tolerance : 0,
+    bounds: { min: bounds.min, max: bounds.max },
+    vertices: details.vertices,
+    indices: details.indices,
+  }
+}
 
 function toGateReport(stage: DesignStage, result: AdvanceStageResult): CanvasGateReport {
   return {
@@ -117,6 +190,11 @@ export interface CanvasService {
     contract?: Record<string, JsonValue>,
     signal?: AbortSignal,
   ): Promise<CanvasGateOutcome>
+  /** Tessellate the mechanical STEP model for real-geometry previews. */
+  mesh(
+    canvasId: string,
+    input?: { stepPath?: string; tolerance?: number; maxTriangles?: number; signal?: AbortSignal },
+  ): Promise<CanvasMeshOutcome>
   removeModule(canvasId: string, moduleId: string, expectedRevision?: number): CanvasSnapshot
   markHotspot(
     canvasId: string,
@@ -132,6 +210,8 @@ export interface CanvasServiceOptions {
   moduleImpactRules?: readonly ModuleImpactRule[]
   /** Stage gate runner; absent in contexts without Heimdall's tool deps. */
   runGate?: CanvasGateRunner
+  /** STEP mesh runner; absent when Magni is not mounted. */
+  runMesh?: CanvasMeshRunner
 }
 
 export class HermodCanvasService implements CanvasService {
@@ -139,12 +219,14 @@ export class HermodCanvasService implements CanvasService {
   readonly #onEvent: ((event: HermodCanvasEvent) => void) | undefined
   readonly #moduleImpactRules: readonly ModuleImpactRule[]
   readonly #runGate: CanvasGateRunner | undefined
+  readonly #runMesh: CanvasMeshRunner | undefined
 
   constructor(store: CanvasStore, options: CanvasServiceOptions = {}) {
     this.#store = store
     this.#onEvent = options.onEvent
     this.#moduleImpactRules = options.moduleImpactRules ?? DEFAULT_MODULE_IMPACT_RULES
     this.#runGate = options.runGate
+    this.#runMesh = options.runMesh
   }
 
   #emit(action: CanvasEventAction, summary: string, canvas: CanvasSnapshot): void {
@@ -269,6 +351,36 @@ export class HermodCanvasService implements CanvasService {
       canvas,
     )
     return { result, canvas, report }
+  }
+
+  async mesh(
+    canvasId: string,
+    input: { stepPath?: string; tolerance?: number; maxTriangles?: number; signal?: AbortSignal } = {},
+  ): Promise<CanvasMeshOutcome> {
+    if (this.#runMesh === undefined) {
+      throw new CanvasError(
+        'CANVAS_MESH_UNAVAILABLE',
+        'The mechanical mesh service is not mounted; install Magni.',
+      )
+    }
+    const canvas = this.#store.get(canvasId)
+    const fromContract = canvas.contract.stepPath
+    const stepPath =
+      input.stepPath ??
+      (typeof fromContract === 'string' && fromContract.trim().length > 0 ? fromContract : undefined)
+    if (stepPath === undefined) {
+      throw new CanvasError(
+        'CANVAS_MESH_UNAVAILABLE',
+        'Contract field "stepPath" is empty; set the mechanical STEP path before loading geometry.',
+      )
+    }
+    const raw = await this.#runMesh({
+      stepPath,
+      ...(input.tolerance === undefined ? {} : { tolerance: input.tolerance }),
+      ...(input.maxTriangles === undefined ? {} : { maxTriangles: input.maxTriangles }),
+      ...(input.signal === undefined ? {} : { signal: input.signal }),
+    })
+    return toMeshOutcome(stepPath, raw)
   }
 
   markHotspot(
@@ -437,6 +549,18 @@ export async function dispatchCanvas(
             : undefined,
         )
         return { ok: true, value: outcome as unknown as JsonValue }
+      }
+      case 'mesh': {
+        const value = await service.mesh(readString(input, 'canvasId'), {
+          ...(typeof input.stepPath === 'string' ? { stepPath: input.stepPath } : {}),
+          ...(readOptionalNumber(input, 'tolerance') === undefined
+            ? {}
+            : { tolerance: readOptionalNumber(input, 'tolerance') }),
+          ...(readOptionalNumber(input, 'maxTriangles') === undefined
+            ? {}
+            : { maxTriangles: readOptionalNumber(input, 'maxTriangles') }),
+        })
+        return { ok: true, value: value as unknown as JsonValue }
       }
       case 'hotspot': {
         const target = isObject(input.target) ? input.target : {}

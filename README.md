@@ -68,8 +68,9 @@ Heimdall 通过 `ctx.provide('hermodCanvas', ...)` 暴露 `HermodCanvasService`�
 
 - 鉴权复用 `ctx.connection.admit()`：浏览器必须持有登录 token 交换出的 Cookie，未认证请求在进入画布逻辑前返回 401/403。
 - 协议是 DSH 的 JSON-RPC 信封：`{type:'client-request', rpcId, method, payload}` → `{type:'server-response', rpcId, result}`。
-- 端点（客户端 Method 前缀 `canvas.`）：`list`、`get`、`open`、`revise`、`answer`、`assign`、`remove`、`hotspot`、`impact`、`gate`。
+- 端点（客户端 Method 前缀 `canvas.`）：`list`、`get`、`open`、`revise`、`answer`、`assign`、`remove`、`hotspot`、`impact`、`gate`、`mesh`。
 - `gate({canvasId,stage,contract?})` 与 `hermod_advance_stage` 共用 `runStageGate`：执行契约门禁与 Thor/Magni 证据检查，把最新报告写入 `canvas.gateReports`（每阶段保留一条），并返回 `{result,canvas,report}`。
+- `mesh({canvasId,stepPath?,tolerance?,maxTriangles?})` 从契约 `stepPath` 读取 STEP，调用 Magni 的 `exportMesh` 细分真实 BRep 几何，返回扁平顶点/索引/包围盒；Magni 缺失或网格导出失败返回 `CANVAS_MESH_UNAVAILABLE`。
 - `impact({kind})` 是只读预览：返回拖放该模块类型将触发的 Thor/Magni 检查（`known=false` 表示暂无静态规则）。
 - 所有写端点都支持 `expectedRevision`；`open` 可为旧画布初始化 `graph`。
 - 路由通过 `ctx.inject(['connection','webServer'], ...)` 惰性注册，无 Web 载体的 headless profile 不会挂载它。

@@ -144,4 +144,9 @@ export interface MechanicalServiceLike {
   ): Promise<unknown>
   feaCheck(input: unknown, signal: AbortSignal): Promise<unknown>
   thermalCheck(input: unknown, signal: AbortSignal): Promise<unknown>
+  /** Optional: tessellate one STEP shape for the canvas geometry viewer. */
+  exportMesh?(
+    request: { stepPath: string; tolerance?: number; maxTriangles?: number },
+    signal: AbortSignal,
+  ): Promise<unknown>
 }

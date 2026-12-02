@@ -224,6 +224,59 @@ describe('HermodCanvasService', () => {
       code: 'CANVAS_GATE_UNAVAILABLE',
     })
   })
+
+  it('tessellates the mechanical STEP model through the mesh runner', async () => {
+    const store = makeStore()
+    const canvas = store.open({ stage: 'mechanical' })
+    store.setContract(canvas.id, { stepPath: '/models/enclosure.step' })
+    const seen: string[] = []
+    const service = new HermodCanvasService(store, {
+      runMesh: async (input) => {
+        seen.push(input.stepPath)
+        return {
+          passed: true,
+          tool: 'magni_export_mesh',
+          library_version: 'hermod-magni-step-mesh@0.1.0',
+          evidence: [],
+          errors: [],
+          details: {
+            tolerance: 0.2,
+            vertexCount: 4,
+            triangleCount: 2,
+            truncatedTriangles: 0,
+            bounds: { min: [0, 0, 0], max: [10, 10, 10] },
+            vertices: [0, 0, 0, 10, 0, 0, 0, 10, 0, 10, 10, 0],
+            indices: [0, 1, 2, 1, 3, 2],
+          },
+        }
+      },
+    })
+
+    const mesh = await service.mesh(canvas.id)
+    expect(seen).toEqual(['/models/enclosure.step'])
+    expect(mesh).toMatchObject({
+      stepPath: '/models/enclosure.step',
+      triangleCount: 2,
+      vertexCount: 4,
+      bounds: { min: [0, 0, 0], max: [10, 10, 10] },
+    })
+    expect(mesh.indices).toHaveLength(6)
+
+    const dispatched = await dispatchCanvas(service, 'mesh', { canvasId: canvas.id })
+    expect(dispatched.ok).toBe(true)
+  })
+
+  it('reports mesh unavailability without a stepPath or a runner', async () => {
+    const store = makeStore()
+    const canvas = store.open({ stage: 'mechanical', contract: {} })
+    const service = new HermodCanvasService(store, {
+      runMesh: async () => ({ passed: true, details: {} }),
+    })
+
+    await expect(service.mesh(canvas.id)).rejects.toMatchObject({
+      code: 'CANVAS_MESH_UNAVAILABLE',
+    })
+  })
 })
 
 

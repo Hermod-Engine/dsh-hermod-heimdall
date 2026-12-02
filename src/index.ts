@@ -76,7 +76,10 @@ export type {
 
 export { CANVAS_SERVICE, HermodCanvasService, canvasFailure, dispatchCanvas } from './canvas-service.js'
 export type {
+  CanvasGateOutcome,
   CanvasListItem,
+  CanvasMeshOutcome,
+  CanvasMeshRunner,
   CanvasOpenInput,
   CanvasService,
   CanvasServiceFailure,
@@ -263,6 +266,20 @@ export function apply(ctx: Context, config: Config): void {
         },
         deps,
       ),
+    runMesh: async (input) => {
+      const service = ctx.get(MECHANICAL_SERVICE) as Partial<MechanicalServiceLike> | undefined
+      if (service === undefined || typeof service.exportMesh !== 'function') {
+        throw new Error('hermodMechanical.exportMesh is not available (Magni missing).')
+      }
+      return await service.exportMesh(
+        {
+          stepPath: input.stepPath,
+          ...(input.tolerance === undefined ? {} : { tolerance: input.tolerance }),
+          ...(input.maxTriangles === undefined ? {} : { maxTriangles: input.maxTriangles }),
+        },
+        input.signal ?? noSignal,
+      )
+    },
   })
   ctx.provide(CANVAS_SERVICE, canvasService)
   ctx.inject(['connection', 'webServer'], (scope) => {
