@@ -151,6 +151,69 @@ export const CANVAS_GRAPH_SCHEMA = {
   },
 } as const satisfies ValueSchemaSpec
 
+export const GATE_CHECK_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    executor: { type: 'string', required: true, enum: EXECUTORS },
+    check: { type: 'string', required: true },
+    tool: { type: 'string', required: true },
+    passed: { type: 'boolean', required: true },
+    library_version: { type: 'string', required: true },
+    errors: {
+      type: 'array',
+      required: true,
+      items: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          code: { type: 'string', required: true },
+          message: { type: 'string', required: true },
+          refDes: { type: 'string' },
+        },
+      },
+    },
+    evidence: {
+      type: 'array',
+      required: true,
+      items: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          kind: { type: 'string', required: true },
+          detail: { type: 'string', required: true },
+        },
+      },
+    },
+    details: { type: 'object', required: true, additionalProperties: true },
+  },
+} as const satisfies ValueSchemaSpec
+
+export const GATE_REPORT_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    stage: { type: 'string', required: true, enum: DESIGN_STAGES },
+    at: { type: 'string', required: true },
+    passed: { type: 'boolean', required: true },
+    blockingKind: { type: 'string', required: true },
+    blockingReason: { type: 'string' },
+    checks: { type: 'array', required: true, items: GATE_CHECK_SCHEMA },
+    evidence: {
+      type: 'array',
+      required: true,
+      items: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          kind: { type: 'string', required: true },
+          detail: { type: 'string', required: true },
+        },
+      },
+    },
+  },
+} as const satisfies ValueSchemaSpec
+
 export const CANVAS_SNAPSHOT_SCHEMA = {
   type: 'object',
   additionalProperties: false,
@@ -172,6 +235,11 @@ export const CANVAS_SNAPSHOT_SCHEMA = {
       type: 'array',
       required: true,
       items: RISK_HOTSPOT_SCHEMA,
+    },
+    gateReports: {
+      type: 'array',
+      required: true,
+      items: GATE_REPORT_SCHEMA,
     },
     history: {
       type: 'array',

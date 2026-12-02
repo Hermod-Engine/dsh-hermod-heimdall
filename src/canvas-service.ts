@@ -11,6 +11,7 @@ import {
   CanvasError,
   CanvasStore,
   type CanvasChange,
+  type CanvasGateReport,
   type CanvasGraph,
   type CanvasModule,
   type CanvasSnapshot,
@@ -20,6 +21,7 @@ import {
   type RiskLevel,
 } from './canvas.js'
 import { RISK_LEVELS } from './canvas.js'
+import type { AdvanceStageResult } from './advance-stage.js'
 import type { HermodCanvasEvent, CanvasEventAction } from './events.js'
 import {
   DEFAULT_MODULE_IMPACT_RULES,
@@ -47,6 +49,42 @@ export interface CanvasOpenInput {
   graph?: CanvasGraph
 }
 
+/** Outcome of running one stage gate from the design panel. */
+export interface CanvasGateOutcome {
+  result: AdvanceStageResult
+  canvas: CanvasSnapshot
+  report: CanvasGateReport
+}
+
+/** Gate callback wired by Heimdall's plugin entry to the shared stage runner. */
+export type CanvasGateRunner = (input: {
+  canvasId: string
+  stage: DesignStage
+  contract?: Record<string, JsonValue>
+  signal?: AbortSignal
+}) => Promise<AdvanceStageResult>
+
+function toGateReport(stage: DesignStage, result: AdvanceStageResult): CanvasGateReport {
+  return {
+    stage,
+    at: new Date().toISOString(),
+    passed: result.passed,
+    blockingKind: result.blocking.kind,
+    ...(result.blocking.reason === undefined ? {} : { blockingReason: result.blocking.reason }),
+    checks: result.executorChecks.map((check) => ({
+      executor: check.executor,
+      check: check.check,
+      tool: check.tool,
+      passed: check.passed,
+      library_version: check.library_version,
+      errors: check.errors.map((error) => ({ ...error })),
+      evidence: check.evidence.map((item) => ({ ...item })),
+      details: check.details,
+    })),
+    evidence: result.evidence.map((item) => ({ ...item })),
+  }
+}
+
 export interface CanvasService {
   list(): CanvasListItem[]
   get(canvasId: string): CanvasSnapshot
@@ -72,6 +110,13 @@ export interface CanvasService {
   ): CanvasSnapshot
   /** Read-only preview of the executor checks a module kind will trigger. */
   impact(kind: string): ModuleImpactPreview
+  /** Run the deterministic stage gate and persist its evidence on the canvas. */
+  gate(
+    canvasId: string,
+    stage: DesignStage,
+    contract?: Record<string, JsonValue>,
+    signal?: AbortSignal,
+  ): Promise<CanvasGateOutcome>
   removeModule(canvasId: string, moduleId: string, expectedRevision?: number): CanvasSnapshot
   markHotspot(
     canvasId: string,
@@ -85,17 +130,21 @@ export interface CanvasServiceOptions {
   onEvent?: (event: HermodCanvasEvent) => void
   /** Drag previews keyed by module kind; defaults to the static rule set. */
   moduleImpactRules?: readonly ModuleImpactRule[]
+  /** Stage gate runner; absent in contexts without Heimdall's tool deps. */
+  runGate?: CanvasGateRunner
 }
 
 export class HermodCanvasService implements CanvasService {
   readonly #store: CanvasStore
   readonly #onEvent: ((event: HermodCanvasEvent) => void) | undefined
   readonly #moduleImpactRules: readonly ModuleImpactRule[]
+  readonly #runGate: CanvasGateRunner | undefined
 
   constructor(store: CanvasStore, options: CanvasServiceOptions = {}) {
     this.#store = store
     this.#onEvent = options.onEvent
     this.#moduleImpactRules = options.moduleImpactRules ?? DEFAULT_MODULE_IMPACT_RULES
+    this.#runGate = options.runGate
   }
 
   #emit(action: CanvasEventAction, summary: string, canvas: CanvasSnapshot): void {
@@ -191,6 +240,37 @@ export class HermodCanvasService implements CanvasService {
     return moduleImpactPreview(kind, this.#moduleImpactRules)
   }
 
+  async gate(
+    canvasId: string,
+    stage: DesignStage,
+    contract?: Record<string, JsonValue>,
+    signal?: AbortSignal,
+  ): Promise<CanvasGateOutcome> {
+    if (this.#runGate === undefined) {
+      throw new CanvasError(
+        'CANVAS_GATE_UNAVAILABLE',
+        'Stage gates are not wired in this process; mount the Heimdall plugin entry.',
+      )
+    }
+    this.#store.get(canvasId)
+    const result = await this.#runGate({
+      canvasId,
+      stage,
+      ...(contract === undefined ? {} : { contract }),
+      ...(signal === undefined ? {} : { signal }),
+    })
+    const report = toGateReport(stage, result)
+    const canvas = this.#store.recordGateReport(canvasId, report)
+    this.#emit(
+      'advance',
+      result.passed
+        ? `Gate ${stage} passed on ${canvasId}.`
+        : `Gate ${stage} blocked on ${canvasId}: ${result.blocking.reason}`,
+      canvas,
+    )
+    return { result, canvas, report }
+  }
+
   markHotspot(
     canvasId: string,
     input: { level: RiskLevel; reason: string; target: RiskHotspotTarget },
@@ -257,11 +337,11 @@ function readObject(
  * Dispatch one canvas RPC endpoint. Endpoints stay JSON-shaped so the browser
  * half can call them through `ctx.connection.rpc.call`.
  */
-export function dispatchCanvas(
+export async function dispatchCanvas(
   service: CanvasService,
   endpoint: string,
   payload: unknown,
-): CanvasServiceResult {
+): Promise<CanvasServiceResult> {
   try {
     const input = isObject(payload) ? payload : {}
     switch (endpoint) {
@@ -344,6 +424,20 @@ export function dispatchCanvas(
           ok: true,
           value: service.impact(readString(input, 'kind')) as unknown as JsonValue,
         }
+      case 'gate': {
+        const stage = readString(input, 'stage')
+        if (!isDesignStage(stage)) {
+          throw new CanvasError('CANVAS_INVALID_INPUT', `Unknown design stage: ${stage}.`)
+        }
+        const outcome = await service.gate(
+          readString(input, 'canvasId'),
+          stage,
+          isObject(input.contract)
+            ? (input.contract as Record<string, JsonValue>)
+            : undefined,
+        )
+        return { ok: true, value: outcome as unknown as JsonValue }
+      }
       case 'hotspot': {
         const target = isObject(input.target) ? input.target : {}
         const result = service.markHotspot(

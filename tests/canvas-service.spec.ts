@@ -90,11 +90,11 @@ describe('HermodCanvasService', () => {
     ])
   })
 
-  it('dispatches RPC endpoints and maps canvas errors', () => {
+  it('dispatches RPC endpoints and maps canvas errors', async () => {
     const store = makeStore()
     const service = new HermodCanvasService(store)
 
-    const opened = dispatchCanvas(service, 'open', {
+    const opened = await dispatchCanvas(service, 'open', {
       stage: 'sourcing',
       graph: GRAPH,
     })
@@ -102,21 +102,21 @@ describe('HermodCanvasService', () => {
     if (!opened.ok) return
     const canvas = opened.value as { id: string; revision: number }
 
-    const assigned = dispatchCanvas(service, 'assign', {
+    const assigned = await dispatchCanvas(service, 'assign', {
       canvasId: canvas.id,
       slotId: 'cpu',
       module: { kind: 'mcu', label: 'ESP32-S3' },
     })
     expect(assigned.ok).toBe(true)
 
-    const missing = dispatchCanvas(service, 'assign', {
+    const missing = await dispatchCanvas(service, 'assign', {
       canvasId: canvas.id,
       slotId: 'missing',
       module: { kind: 'mcu', label: 'x' },
     })
     expect(missing).toMatchObject({ ok: false, error: { code: 'CANVAS_SLOT_NOT_FOUND' } })
 
-    const unknown = dispatchCanvas(service, 'nope', {})
+    const unknown = await dispatchCanvas(service, 'nope', {})
     expect(unknown).toMatchObject({ ok: false, error: { code: 'CANVAS_UNKNOWN_ENDPOINT' } })
   })
 
@@ -136,7 +136,7 @@ describe('HermodCanvasService', () => {
     expect(service.list()).toMatchObject([{ id: canvas.id, stage: 'sourcing' }])
   })
 
-  it('previews downstream executor checks for a module kind', () => {
+  it('previews downstream executor checks for a module kind', async () => {
     const store = makeStore()
     const service = new HermodCanvasService(store, {
       moduleImpactRules: [
@@ -160,8 +160,69 @@ describe('HermodCanvasService', () => {
     })
     expect(service.impact('unknown')).toEqual({ kind: 'unknown', known: false, previews: [] })
 
-    const dispatched = dispatchCanvas(service, 'impact', { kind: 'mcu' })
+    const dispatched = await dispatchCanvas(service, 'impact', { kind: 'mcu' })
     expect(dispatched).toEqual({ ok: true, value: service.impact('mcu') })
+  })
+
+  it('runs a stage gate and persists one evidence report per stage', async () => {
+    const store = makeStore()
+    const canvas = store.open({ stage: 'electrical' })
+    const result = {
+      passed: false,
+      stage: 'electrical',
+      clarificationRequired: false,
+      canvas: { id: canvas.id, state: 'Draft' as const, revision: canvas.revision },
+      blocking: { kind: 'executor_failed' as const, reason: 'ERC failed with 1 error.' },
+      decisionNodes: [] as never[],
+      evidence: [{ kind: 'executor:erc', detail: 'thor_run_erc failed [ERC_ERROR].' }],
+      executorChecks: [
+        {
+          executor: 'thor' as const,
+          check: 'erc' as const,
+          tool: 'thor_run_erc',
+          passed: false,
+          library_version: 'hermod-thor@0.1.0',
+          errors: [{ code: 'ERC_ERROR', message: 'Pin not driven' }],
+          evidence: [{ kind: 'report', detail: 'erc.json' }],
+          details: {},
+        },
+      ],
+    }
+    const seen: { canvasId: string; stage: string }[] = []
+    const service = new HermodCanvasService(store, {
+      runGate: async (input) => {
+        seen.push({ canvasId: input.canvasId, stage: input.stage })
+        return result
+      },
+    })
+
+    const outcome = await service.gate(canvas.id, 'electrical')
+    expect(seen).toEqual([{ canvasId: canvas.id, stage: 'electrical' }])
+    expect(outcome.canvas.revision).toBe(canvas.revision + 1)
+    expect(outcome.canvas.gateReports).toHaveLength(1)
+    expect(outcome.canvas.gateReports[0]).toMatchObject({
+      stage: 'electrical',
+      passed: false,
+      blockingKind: 'executor_failed',
+    })
+    expect(outcome.report.checks[0]).toMatchObject({ tool: 'thor_run_erc', passed: false })
+
+    const dispatched = await dispatchCanvas(service, 'gate', {
+      canvasId: canvas.id,
+      stage: 'electrical',
+    })
+    expect(dispatched.ok).toBe(true)
+    expect(store.get(canvas.id).gateReports).toHaveLength(1)
+  })
+
+  it('rejects gate calls when the runner is not wired', async () => {
+    const store = makeStore()
+    const canvas = store.open({ stage: 'electrical' })
+    const service = new HermodCanvasService(store)
+
+    await expect(service.gate(canvas.id, 'electrical')).rejects.toMatchObject({
+      code: 'CANVAS_GATE_UNAVAILABLE',
+    })
   })
 })
 

@@ -10,7 +10,7 @@
 import { randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
-import type { DesignStage } from './stages.js'
+import { DESIGN_STAGES, type DesignStage } from './stages.js'
 
 const STORE_VERSION = 'hermod-canvases@1'
 
@@ -236,6 +236,7 @@ export type CanvasErrorCode =
   | 'CANVAS_DECISION_INVALID'
   | 'CANVAS_SLOT_NOT_FOUND'
   | 'CANVAS_REVISION_CONFLICT'
+  | 'CANVAS_GATE_UNAVAILABLE'
   | 'CANVAS_INVALID_INPUT'
   | 'CANVAS_STORE_INVALID'
 
@@ -498,6 +499,7 @@ export class CanvasStore {
       graph: clone(input.graph ?? { slots: [], modules: [] }),
       decisionNodes: [],
       riskHotspots: [],
+      gateReports: [],
       history: [{ at, reason: 'created', from: null, to: 'Draft' }],
       createdAt: at,
       updatedAt: at,
@@ -1108,6 +1110,44 @@ function isRiskHotspot(value: unknown): boolean {
   return false
 }
 
+function isGateCheck(value: unknown): boolean {
+  if (!isObject(value)) return false
+  return (
+    (value.executor === 'thor' || value.executor === 'magni') &&
+    typeof value.check === 'string' &&
+    typeof value.tool === 'string' &&
+    typeof value.passed === 'boolean' &&
+    typeof value.library_version === 'string' &&
+    Array.isArray(value.errors) &&
+    value.errors.every(
+      (error) =>
+        isObject(error) && typeof error.code === 'string' && typeof error.message === 'string',
+    ) &&
+    Array.isArray(value.evidence) &&
+    value.evidence.every(
+      (item) => isObject(item) && typeof item.kind === 'string' && typeof item.detail === 'string',
+    ) &&
+    isObject(value.details)
+  )
+}
+
+function isGateReport(value: unknown): boolean {
+  if (!isObject(value)) return false
+  return (
+    (DESIGN_STAGES as readonly string[]).includes(value.stage as string) &&
+    typeof value.at === 'string' &&
+    typeof value.passed === 'boolean' &&
+    typeof value.blockingKind === 'string' &&
+    (value.blockingReason === undefined || typeof value.blockingReason === 'string') &&
+    Array.isArray(value.checks) &&
+    value.checks.every(isGateCheck) &&
+    Array.isArray(value.evidence) &&
+    value.evidence.every(
+      (item) => isObject(item) && typeof item.kind === 'string' && typeof item.detail === 'string',
+    )
+  )
+}
+
 function isHistoryEntry(value: unknown): boolean {  if (!isObject(value)) return false
   return (
     typeof value.at === 'string' &&
@@ -1165,9 +1205,18 @@ function parseSnapshot(raw: unknown): CanvasSnapshot | undefined {
   ) {
     return undefined
   }
+  if (
+    raw.gateReports !== undefined &&
+    (!Array.isArray(raw.gateReports) || !raw.gateReports.every(isGateReport))
+  ) {
+    return undefined
+  }
   return {
     ...(raw as unknown as CanvasSnapshot),
     graph: isCanvasGraph(raw.graph) ? raw.graph : { slots: [], modules: [] },
+    gateReports: Array.isArray(raw.gateReports)
+      ? (raw.gateReports as CanvasGateReport[])
+      : [],
   }
 }
 

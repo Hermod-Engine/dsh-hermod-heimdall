@@ -29,6 +29,7 @@ import {
   createResolveCanvasTool,
   createResolveDecisionTool,
   createReviseProposalTool,
+  runStageGate,
   type HeimdallToolDeps,
 } from './tools.js'
 import {
@@ -170,16 +171,6 @@ export function apply(ctx: Context, config: Config): void {
     store = new CanvasStore({ warn })
   }
   logger.info('canvas store path=%s', store.path ?? 'memory-only')
-  const canvasService = new HermodCanvasService(store, {
-    onEvent: (event) => ctx.emit('hermod/canvas-event', event),
-    moduleImpactRules: config.moduleImpactRules,
-  })
-  ctx.provide(CANVAS_SERVICE, canvasService)
-  ctx.inject(['connection', 'webServer'], (scope) => {
-    const dispose = registerCanvasRpc(scope, canvasService)
-    logger.info('canvas RPC route %s/* registered', CANVAS_RPC_CHANNEL)
-    scope.effect(() => dispose)
-  })
   const noSignal = new AbortController().signal
   const runEvidence = async (
     rule: StageEvidenceRule,
@@ -258,6 +249,27 @@ export function apply(ctx: Context, config: Config): void {
       return await knowledge.recommend(request)
     },
   }
+
+  const canvasService = new HermodCanvasService(store, {
+    onEvent: (event) => ctx.emit('hermod/canvas-event', event),
+    moduleImpactRules: config.moduleImpactRules,
+    runGate: async (input) =>
+      await runStageGate(
+        {
+          stage: input.stage,
+          canvasId: input.canvasId,
+          ...(input.contract === undefined ? {} : { contract: input.contract }),
+          ...(input.signal === undefined ? {} : { signal: input.signal }),
+        },
+        deps,
+      ),
+  })
+  ctx.provide(CANVAS_SERVICE, canvasService)
+  ctx.inject(['connection', 'webServer'], (scope) => {
+    const dispose = registerCanvasRpc(scope, canvasService)
+    logger.info('canvas RPC route %s/* registered', CANVAS_RPC_CHANNEL)
+    scope.effect(() => dispose)
+  })
 
   ctx.tools.register(createAdvanceStageTool(deps))
   ctx.tools.register(createGetCanvasTool(deps))

@@ -132,7 +132,7 @@ export function registerCanvasRpc(ctx: Context, service: CanvasService): () => v
 
       const prefix = 'canvas.'
       const name = endpoint.startsWith(prefix) ? endpoint.slice(prefix.length) : endpoint
-      const result = dispatchCanvas(service, name, envelope.payload)
+      const result = await dispatchCanvas(service, name, envelope.payload)
       sendJson(response, 200, { type: 'server-response', rpcId: envelope.rpcId, result })
     },
   }

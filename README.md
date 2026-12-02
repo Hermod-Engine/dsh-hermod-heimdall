@@ -60,6 +60,7 @@ interface CanvasSnapshot {
 - **去重**：同一字段重复门禁不会重复生成未解决的决策节点。
 - **设计图**：`graph` 保存槽位与已放置模块；拖放模块、应用修订都会 `revision + 1` 并把 `Accepted` / `Rejected` 打回 `Draft`。每个写操作接受可选的 `expectedRevision`，版本不一致返回 `CANVAS_REVISION_CONFLICT`。
 - **修订 diff**：`revise` 在合并契约后返回 `changes[{path,before,after}]`，供 UI 展示变更后再重新校验。
+- **证据卡**：`gateReports` 按阶段保存最近一次门禁的 `checks`（tool / passed / library_version / errors / evidence / details）与门禁证据，供画布跨会话展示。
 
 ## 画布服务与 Web RPC
 
@@ -67,7 +68,8 @@ Heimdall 通过 `ctx.provide('hermodCanvas', ...)` 暴露 `HermodCanvasService`�
 
 - 鉴权复用 `ctx.connection.admit()`：浏览器必须持有登录 token 交换出的 Cookie，未认证请求在进入画布逻辑前返回 401/403。
 - 协议是 DSH 的 JSON-RPC 信封：`{type:'client-request', rpcId, method, payload}` → `{type:'server-response', rpcId, result}`。
-- 端点（客户端 Method 前缀 `canvas.`）：`list`、`get`、`open`、`revise`、`answer`、`assign`、`remove`、`hotspot`、`impact`。
+- 端点（客户端 Method 前缀 `canvas.`）：`list`、`get`、`open`、`revise`、`answer`、`assign`、`remove`、`hotspot`、`impact`、`gate`。
+- `gate({canvasId,stage,contract?})` 与 `hermod_advance_stage` 共用 `runStageGate`：执行契约门禁与 Thor/Magni 证据检查，把最新报告写入 `canvas.gateReports`（每阶段保留一条），并返回 `{result,canvas,report}`。
 - `impact({kind})` 是只读预览：返回拖放该模块类型将触发的 Thor/Magni 检查（`known=false` 表示暂无静态规则）。
 - 所有写端点都支持 `expectedRevision`；`open` 可为旧画布初始化 `graph`。
 - 路由通过 `ctx.inject(['connection','webServer'], ...)` 惰性注册，无 Web 载体的 headless profile 不会挂载它。
