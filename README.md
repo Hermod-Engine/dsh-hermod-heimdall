@@ -181,7 +181,7 @@ pnpm build
 ```
 
 ```sh
-npx @deepseek-ai/dsh@0.2.2-rc.5 --profile web --patch /tmp/hermod.cordis.yml --no-open
+npx @deepseek-ai/dsh@0.2.2-rc.5 --patch /tmp/hermod.cordis.yml --profile web --no-open
 ```
 
 ## 目录
