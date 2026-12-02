@@ -2,13 +2,13 @@
 
 Hermod 的编排与门禁插件：维护设计阶段状态机、校验阶段契约、生成 CCS 决策节点，并维护画布状态。它不包含任何电子或机械设计逻辑。
 
-## 当前状态（Milestone 3）
+## 当前状态（Milestone 4）
 
 - DSH/Cordis 插件骨架：`name = 'hermod-heimdall'`，`inject = ['tools']`
 - 4 个工具：`hermod_advance_stage`、`hermod_get_canvas`、`hermod_resolve_decision`、`hermod_resolve_canvas`
 - 画布持久化当前契约：决策解答可把 `fieldValue` 写回契约，后续门禁可省略 `contract` 直接校验画布
 - CCS 下游影响预览：决策选项携带 `thor` / `magni` 将触发的校验项
-- Mimir 推荐：决策节点自动带 `recommendedOptionId` / `recommendationBasis` / `recommendationTier`（仅 S/A 知识）
+- Mimir 推荐：决策节点自动带 `recommendedOptionId` / `recommendationBasis` / `recommendationTier`（策展 S/A + 人工批准的 A 级晋升；P/Rejected 不参与）
 - 画布状态机：`Draft → Proposed → Accepted / Rejected`；在 `Accepted` / `Rejected` 下修改决策自动打回 `Draft`
 - 风险热点：`Critical / Warning / Info`，按严重程度排序
 - 发布 `hermod/canvas-event` 供 Kvasir 留痕；`DecisionResolution` 可供 Mimir 后续推荐
@@ -70,7 +70,7 @@ interface CanvasSnapshot {
 Heimdall 在生成决策节点后，通过 `ctx.get('hermodKnowledge')` 调用 Mimir 服务：
 
 - 请求只包含 `stage`、`field`、`evidence` 与候选选项；
-- Mimir 只返回 S/A 策展知识的推荐，B 级留痕不参与；
+- Mimir 只返回策展 S/A 与人工批准为 A 的晋升条目，B 级留痕与 P/Rejected 晋升不参与；
 - 写回 `recommendedOptionId`、`recommendationBasis`、`recommendationTier`，并记录 `recommendation-applied` 历史；
 - 服务缺失或调用失败时静默降级，门禁不受影响。
 
