@@ -178,7 +178,20 @@ export async function runAdvanceStage(
         .filter((field): field is string => field !== undefined),
     ]),
   ]
-  const missing = missingContractFields(canvas.contract, required)
+  const rawContractParts = readContractPath(canvas.contract, 'parts')
+  const contractParts = Array.isArray(rawContractParts)
+    ? rawContractParts.flatMap((item) => {
+        if (typeof item !== 'object' || item === null || Array.isArray(item)) return []
+        const record = item as Record<string, unknown>
+        return typeof record.id === 'string' && typeof record.stepPath === 'string'
+          ? [{ id: record.id, stepPath: record.stepPath }]
+          : []
+      })
+    : []
+  // A contract `parts` assembly satisfies the STEP path requirement.
+  const missing = missingContractFields(canvas.contract, required).filter(
+    (field) => !(field === 'stepPath' && contractParts.length > 0),
+  )
   const present = required.filter((field) => !missing.includes(field))
 
   const evidence: EvidenceItem[] = []
@@ -260,7 +273,6 @@ export async function runAdvanceStage(
       typeof enclosure === 'object' && enclosure !== null && !Array.isArray(enclosure)
         ? { enclosure }
         : {}
-
     const pairs: { rule: StageEvidenceRule; check: ExecutorCheckResult }[] = []
 
     for (const rule of evidenceRules) {
@@ -275,13 +287,16 @@ export async function runAdvanceStage(
       const hasPath = typeof rawPath === 'string' && rawPath.trim().length > 0
       const hasInput =
         typeof rawInput === 'object' && rawInput !== null && !Array.isArray(rawInput)
+      const hasParts =
+        contractParts.length > 0 && rule.executor === 'magni' && rule.check === 'geometry'
 
       // Optional checks only run when their input is present.
-      if (!rule.required && !hasPath && !hasInput) continue
+      if (!rule.required && !hasPath && !hasInput && !hasParts) continue
 
       const request = {
         path: hasPath ? (rawPath as string) : '',
         ...(hasInput ? { input: rawInput as Record<string, JsonValue> } : {}),
+        ...(hasParts ? { parts: contractParts } : {}),
         ...enclosureRequest,
       }
 

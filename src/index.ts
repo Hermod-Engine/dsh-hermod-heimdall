@@ -209,7 +209,10 @@ export function apply(ctx: Context, config: Config): void {
         if (rule.check === 'geometry') {
           raw = await service.geometryCheck(
             {
-              parts: [{ id: 'assembly', stepPath: request.path }],
+              parts:
+                request.parts !== undefined && request.parts.length > 0
+                  ? request.parts
+                  : [{ id: 'assembly', stepPath: request.path }],
               ...(request.enclosure === undefined ? {} : { enclosure: request.enclosure }),
             },
             effectiveSignal,
@@ -273,7 +276,8 @@ export function apply(ctx: Context, config: Config): void {
       }
       return await service.exportMesh(
         {
-          stepPath: input.stepPath,
+          ...(input.stepPath === undefined ? {} : { stepPath: input.stepPath }),
+          ...(input.parts === undefined ? {} : { parts: input.parts }),
           ...(input.tolerance === undefined ? {} : { tolerance: input.tolerance }),
           ...(input.maxTriangles === undefined ? {} : { maxTriangles: input.maxTriangles }),
         },

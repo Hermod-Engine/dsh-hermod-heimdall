@@ -230,9 +230,11 @@ describe('HermodCanvasService', () => {
     const canvas = store.open({ stage: 'mechanical' })
     store.setContract(canvas.id, { stepPath: '/models/enclosure.step' })
     const seen: string[] = []
+    const seenParts: { id: string; stepPath: string }[][] = []
     const service = new HermodCanvasService(store, {
       runMesh: async (input) => {
-        seen.push(input.stepPath)
+        if (input.stepPath !== undefined) seen.push(input.stepPath)
+        if (input.parts !== undefined) seenParts.push(input.parts)
         return {
           passed: true,
           tool: 'magni_export_mesh',
@@ -245,6 +247,17 @@ describe('HermodCanvasService', () => {
             triangleCount: 2,
             truncatedTriangles: 0,
             bounds: { min: [0, 0, 0], max: [10, 10, 10] },
+            parts: [
+              {
+                id: 'enclosure',
+                vertexOffset: 0,
+                indexOffset: 0,
+                indexCount: 6,
+                triangleCount: 2,
+                vertexCount: 4,
+                bounds: { min: [0, 0, 0], max: [10, 10, 10] },
+              },
+            ],
             vertices: [0, 0, 0, 10, 0, 0, 0, 10, 0, 10, 10, 0],
             indices: [0, 1, 2, 1, 3, 2],
           },
@@ -261,6 +274,21 @@ describe('HermodCanvasService', () => {
       bounds: { min: [0, 0, 0], max: [10, 10, 10] },
     })
     expect(mesh.indices).toHaveLength(6)
+    expect(mesh.parts).toMatchObject([{ id: 'enclosure', indexCount: 6 }])
+
+    store.setContract(canvas.id, {
+      parts: [
+        { id: 'A', stepPath: '/models/a.step' },
+        { id: 'B', stepPath: '/models/b.step' },
+      ],
+    })
+    await service.mesh(canvas.id)
+    expect(seenParts).toEqual([
+      [
+        { id: 'A', stepPath: '/models/a.step' },
+        { id: 'B', stepPath: '/models/b.step' },
+      ],
+    ])
 
     const dispatched = await dispatchCanvas(service, 'mesh', { canvasId: canvas.id })
     expect(dispatched.ok).toBe(true)
@@ -268,7 +296,8 @@ describe('HermodCanvasService', () => {
 
   it('reports mesh unavailability without a stepPath or a runner', async () => {
     const store = makeStore()
-    const canvas = store.open({ stage: 'mechanical', contract: {} })
+    const canvas = store.open({ stage: 'mechanical' })
+    store.setContract(canvas.id, {})
     const service = new HermodCanvasService(store, {
       runMesh: async () => ({ passed: true, details: {} }),
     })

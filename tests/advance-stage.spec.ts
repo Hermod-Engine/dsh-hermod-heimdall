@@ -341,6 +341,44 @@ describe('runAdvanceStage executor evidence', () => {
     })
   })
 
+  it('passes contract parts to the geometry evidence check', async () => {
+    const rule: StageEvidenceRule = {
+      executor: 'magni',
+      check: 'geometry',
+      pathField: 'stepPath',
+      required: true,
+      level: 'Critical',
+    }
+    let seen: { path: string; parts?: { id: string; stepPath: string }[] } | undefined
+    const runEvidence: RunEvidence = async (_rule, request) => {
+      seen = { path: request.path, ...(request.parts === undefined ? {} : { parts: request.parts }) }
+      return checkResult({
+        executor: 'magni',
+        check: 'geometry',
+        tool: 'magni_geometry_check',
+      })
+    }
+    const deps = makeDeps(
+      makeConfig({
+        stageRequirements: { mechanical: [] },
+        stageEvidence: { mechanical: [rule] },
+      }),
+      runEvidence,
+    )
+    const parts = [
+      { id: 'A', stepPath: '/models/a.step' },
+      { id: 'B', stepPath: '/models/b.step' },
+    ]
+    const result = await runAdvanceStage(
+      { stage: 'mechanical', contract: { parts } },
+      deps,
+    )
+
+    expect(result.passed).toBe(true)
+    expect(seen?.parts).toEqual(parts)
+    expect(seen?.path).toBe('')
+  })
+
   it('skips optional checks when their structured input is absent', async () => {
     const rule: StageEvidenceRule = {
       executor: 'magni',

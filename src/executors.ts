@@ -62,6 +62,8 @@ export interface EvidenceRequest {
   input?: Record<string, JsonValue>
   /** Enclosure description from the contract, for geometry checks. */
   enclosure?: unknown
+  /** Multi-part assembly from the contract `parts` array, when present. */
+  parts?: { id: string; stepPath: string }[]
 }
 
 export type RunEvidence = (
@@ -144,9 +146,14 @@ export interface MechanicalServiceLike {
   ): Promise<unknown>
   feaCheck(input: unknown, signal: AbortSignal): Promise<unknown>
   thermalCheck(input: unknown, signal: AbortSignal): Promise<unknown>
-  /** Optional: tessellate one STEP shape for the canvas geometry viewer. */
+  /** Optional: tessellate one STEP shape or an assembly for the canvas viewer. */
   exportMesh?(
-    request: { stepPath: string; tolerance?: number; maxTriangles?: number },
+    request: {
+      stepPath?: string
+      parts?: { id: string; stepPath: string }[]
+      tolerance?: number
+      maxTriangles?: number
+    },
     signal: AbortSignal,
   ): Promise<unknown>
 }

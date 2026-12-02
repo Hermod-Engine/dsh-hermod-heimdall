@@ -56,15 +56,27 @@ export interface CanvasGateOutcome {
   report: CanvasGateReport
 }
 
+/** One component inside a merged assembly mesh. */
+export interface CanvasMeshPart {
+  id: string
+  vertexOffset: number
+  indexOffset: number
+  indexCount: number
+  triangleCount: number
+  vertexCount: number
+  bounds: { min: [number, number, number]; max: [number, number, number] }
+}
+
 /** Real STEP geometry tessellated for the canvas viewer. */
 export interface CanvasMeshOutcome {
-  stepPath: string
+  stepPath?: string
   libraryVersion: string
   vertexCount: number
   triangleCount: number
   truncatedTriangles: number
   tolerance: number
   bounds: { min: [number, number, number]; max: [number, number, number] }
+  parts: CanvasMeshPart[]
   vertices: number[]
   indices: number[]
 }
@@ -79,7 +91,8 @@ export type CanvasGateRunner = (input: {
 
 /** Mesh callback wired by Heimdall's plugin entry to Magni. */
 export type CanvasMeshRunner = (input: {
-  stepPath: string
+  stepPath?: string
+  parts?: { id: string; stepPath: string }[]
   tolerance?: number
   maxTriangles?: number
   signal?: AbortSignal
@@ -93,7 +106,21 @@ function isVec3(value: unknown): value is [number, number, number] {
   return Array.isArray(value) && value.length === 3 && isFiniteNumberArray(value)
 }
 
-function toMeshOutcome(stepPath: string, raw: unknown): CanvasMeshOutcome {
+function isMeshPart(value: unknown): value is CanvasMeshPart {
+  if (!isObject(value) || !isObject(value.bounds)) return false
+  return (
+    typeof value.id === 'string' &&
+    typeof value.vertexOffset === 'number' &&
+    typeof value.indexOffset === 'number' &&
+    typeof value.indexCount === 'number' &&
+    typeof value.triangleCount === 'number' &&
+    typeof value.vertexCount === 'number' &&
+    isVec3(value.bounds.min) &&
+    isVec3(value.bounds.max)
+  )
+}
+
+function toMeshOutcome(stepPath: string | undefined, raw: unknown): CanvasMeshOutcome {
   if (!isObject(raw)) {
     throw new CanvasError('CANVAS_MESH_UNAVAILABLE', 'Magni returned no mesh payload.')
   }
@@ -123,8 +150,9 @@ function toMeshOutcome(stepPath: string, raw: unknown): CanvasMeshOutcome {
       'Magni mesh payload is missing vertices, indices or bounds.',
     )
   }
+  const parts = Array.isArray(details.parts) ? details.parts.filter(isMeshPart) : []
   return {
-    stepPath,
+    ...(stepPath === undefined ? {} : { stepPath }),
     libraryVersion: typeof raw.library_version === 'string' ? raw.library_version : 'unknown',
     vertexCount: details.vertexCount,
     triangleCount: details.triangleCount,
@@ -132,6 +160,7 @@ function toMeshOutcome(stepPath: string, raw: unknown): CanvasMeshOutcome {
       typeof details.truncatedTriangles === 'number' ? details.truncatedTriangles : 0,
     tolerance: typeof details.tolerance === 'number' ? details.tolerance : 0,
     bounds: { min: bounds.min, max: bounds.max },
+    parts,
     vertices: details.vertices,
     indices: details.indices,
   }
@@ -193,7 +222,13 @@ export interface CanvasService {
   /** Tessellate the mechanical STEP model for real-geometry previews. */
   mesh(
     canvasId: string,
-    input?: { stepPath?: string; tolerance?: number; maxTriangles?: number; signal?: AbortSignal },
+    input?: {
+      stepPath?: string
+      parts?: { id: string; stepPath: string }[]
+      tolerance?: number
+      maxTriangles?: number
+      signal?: AbortSignal
+    },
   ): Promise<CanvasMeshOutcome>
   removeModule(canvasId: string, moduleId: string, expectedRevision?: number): CanvasSnapshot
   markHotspot(
@@ -355,7 +390,13 @@ export class HermodCanvasService implements CanvasService {
 
   async mesh(
     canvasId: string,
-    input: { stepPath?: string; tolerance?: number; maxTriangles?: number; signal?: AbortSignal } = {},
+    input: {
+      stepPath?: string
+      parts?: { id: string; stepPath: string }[]
+      tolerance?: number
+      maxTriangles?: number
+      signal?: AbortSignal
+    } = {},
   ): Promise<CanvasMeshOutcome> {
     if (this.#runMesh === undefined) {
       throw new CanvasError(
@@ -368,14 +409,23 @@ export class HermodCanvasService implements CanvasService {
     const stepPath =
       input.stepPath ??
       (typeof fromContract === 'string' && fromContract.trim().length > 0 ? fromContract : undefined)
-    if (stepPath === undefined) {
+    const contractParts = Array.isArray(canvas.contract.parts)
+      ? canvas.contract.parts.flatMap((item) =>
+          isObject(item) && typeof item.id === 'string' && typeof item.stepPath === 'string'
+            ? [{ id: item.id, stepPath: item.stepPath }]
+            : [],
+        )
+      : []
+    const parts = input.parts ?? (contractParts.length > 0 ? contractParts : undefined)
+    if (stepPath === undefined && parts === undefined) {
       throw new CanvasError(
         'CANVAS_MESH_UNAVAILABLE',
-        'Contract field "stepPath" is empty; set the mechanical STEP path before loading geometry.',
+        'Contract fields "stepPath" or "parts" are empty; set the mechanical STEP input before loading geometry.',
       )
     }
     const raw = await this.#runMesh({
-      stepPath,
+      ...(stepPath === undefined ? {} : { stepPath }),
+      ...(parts === undefined ? {} : { parts }),
       ...(input.tolerance === undefined ? {} : { tolerance: input.tolerance }),
       ...(input.maxTriangles === undefined ? {} : { maxTriangles: input.maxTriangles }),
       ...(input.signal === undefined ? {} : { signal: input.signal }),
