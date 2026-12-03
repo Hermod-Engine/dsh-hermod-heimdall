@@ -137,6 +137,11 @@ export function normalizeExecutorResult(
 export interface ElectricalServiceLike {
   runErc(request: { projectPath: string }, signal: AbortSignal): Promise<unknown>
   runDrc(request: { projectPath: string }, signal: AbortSignal): Promise<unknown>
+  /** Optional: export a schematic SVG and parsed netlist for the canvas viewer. */
+  exportSchematic?(
+    request: { projectPath: string; outputDir?: string },
+    signal: AbortSignal,
+  ): Promise<unknown>
 }
 
 export interface MechanicalServiceLike {

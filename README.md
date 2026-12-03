@@ -68,9 +68,10 @@ Heimdall 通过 `ctx.provide('hermodCanvas', ...)` 暴露 `HermodCanvasService`�
 
 - 鉴权复用 `ctx.connection.admit()`：浏览器必须持有登录 token 交换出的 Cookie，未认证请求在进入画布逻辑前返回 401/403。
 - 协议是 DSH 的 JSON-RPC 信封：`{type:'client-request', rpcId, method, payload}` → `{type:'server-response', rpcId, result}`。
-- 端点（客户端 Method 前缀 `canvas.`）：`list`、`get`、`open`、`revise`、`answer`、`assign`、`remove`、`hotspot`、`impact`、`gate`、`mesh`。
+- 端点（客户端 Method 前缀 `canvas.`）：`list`、`get`、`open`、`revise`、`answer`、`assign`、`remove`、`hotspot`、`impact`、`gate`、`mesh`、`schematic`。
 - `gate({canvasId,stage,contract?})` 与 `hermod_advance_stage` 共用 `runStageGate`：执行契约门禁与 Thor/Magni 证据检查，把最新报告写入 `canvas.gateReports`（每阶段保留一条），并返回 `{result,canvas,report}`。
 - `mesh({canvasId,stepPath?,parts?,tolerance?,maxTriangles?})` 从契约 `stepPath` 或 `parts` 读取 STEP，调用 Magni 的 `exportMesh` 细分真实 BRep 几何，返回扁平顶点/索引/包围盒与逐部件偏移；Magni 缺失或网格导出失败返回 `CANVAS_MESH_UNAVAILABLE`。
+- `schematic({canvasId,schematicPath?})` 从契约 `schematicPath`（或显式参数）调用 Thor 的 `exportSchematic`，读取生成的 SVG 并返回 `{svg,svgPath,svgBytes,components,nets,componentCount,netCount,truncated,libraryVersion}`；SVG 上限 2 MB，Thor 缺失、导出失败或文件不可读返回 `CANVAS_SCHEMATIC_UNAVAILABLE`。SVG 不包含网络/元件 id，画布按网表的 `nodes[].ref` 匹配 `<desc>` 参考位号做高亮。
 - 机械门禁的 geometry 证据在契约提供 `parts` 时按装配体逐件检查（`parts` 可替代 `stepPath` 满足必填要求），Magni 的 `interferenceRegions` 随门禁报告持久化，画布用红色框标注。电气门禁的 DRC 报告保留违规 `items[].pos`，画布将其渲染为红点。
 - `impact({kind})` 是只读预览：返回拖放该模块类型将触发的 Thor/Magni 检查（`known=false` 表示暂无静态规则）。
 - 所有写端点都支持 `expectedRevision`；`open` 可为旧画布初始化 `graph`。

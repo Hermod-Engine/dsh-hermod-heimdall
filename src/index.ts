@@ -81,6 +81,11 @@ export type {
   CanvasMeshOutcome,
   CanvasMeshRunner,
   CanvasOpenInput,
+  CanvasSchematicComponent,
+  CanvasSchematicNet,
+  CanvasSchematicNode,
+  CanvasSchematicOutcome,
+  CanvasSchematicRunner,
   CanvasService,
   CanvasServiceFailure,
   CanvasServiceOptions,
@@ -281,6 +286,16 @@ export function apply(ctx: Context, config: Config): void {
           ...(input.tolerance === undefined ? {} : { tolerance: input.tolerance }),
           ...(input.maxTriangles === undefined ? {} : { maxTriangles: input.maxTriangles }),
         },
+        input.signal ?? noSignal,
+      )
+    },
+    runSchematic: async (input) => {
+      const service = ctx.get(ELECTRICAL_SERVICE) as Partial<ElectricalServiceLike> | undefined
+      if (service === undefined || typeof service.exportSchematic !== 'function') {
+        throw new Error('hermodElectrical.exportSchematic is not available (Thor missing).')
+      }
+      return await service.exportSchematic(
+        { projectPath: input.schematicPath },
         input.signal ?? noSignal,
       )
     },

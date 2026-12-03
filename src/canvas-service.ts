@@ -7,6 +7,7 @@
  * same state machine and revision guarantees.
  */
 
+import { readFileSync } from 'node:fs'
 import {
   CanvasError,
   CanvasStore,
@@ -166,8 +167,142 @@ function toMeshOutcome(stepPath: string | undefined, raw: unknown): CanvasMeshOu
   }
 }
 
-function toGateReport(stage: DesignStage, result: AdvanceStageResult): CanvasGateReport {
+/** One parsed netlist node (component pin on a net). */
+export interface CanvasSchematicNode {
+  ref: string
+  pin: string
+  pintype?: string
+}
+
+/** One parsed KiCad net for the schematic net list. */
+export interface CanvasSchematicNet {
+  code: string
+  name: string
+  class?: string
+  nodes: CanvasSchematicNode[]
+}
+
+/** One parsed component from the netlist. */
+export interface CanvasSchematicComponent {
+  ref: string
+  value?: string
+  footprint?: string
+}
+
+/** Schematic SVG plus parsed netlist data for the canvas viewer. */
+export interface CanvasSchematicOutcome {
+  schematicPath: string
+  svgPath: string
+  svg: string
+  svgBytes: number
+  libraryVersion: string
+  componentCount: number
+  netCount: number
+  truncated: boolean
+  components: CanvasSchematicComponent[]
+  nets: CanvasSchematicNet[]
+}
+
+/** Schematic callback wired by Heimdall's plugin entry to Thor. */
+export type CanvasSchematicRunner = (input: {
+  schematicPath: string
+  signal?: AbortSignal
+}) => Promise<unknown>
+
+/** Largest SVG Heimdall will inline into the canvas RPC response. */
+const MAX_SCHEMATIC_SVG_BYTES = 2_000_000
+
+function isSchematicNode(value: unknown): value is CanvasSchematicNode {
+  return (
+    isObject(value) &&
+    typeof value.ref === 'string' &&
+    typeof value.pin === 'string' &&
+    (value.pintype === undefined || typeof value.pintype === 'string')
+  )
+}
+
+function isSchematicNet(value: unknown): value is CanvasSchematicNet {
+  return (
+    isObject(value) &&
+    typeof value.code === 'string' &&
+    typeof value.name === 'string' &&
+    (value.class === undefined || typeof value.class === 'string') &&
+    Array.isArray(value.nodes) &&
+    value.nodes.every(isSchematicNode)
+  )
+}
+
+function isSchematicComponent(value: unknown): value is CanvasSchematicComponent {
+  return (
+    isObject(value) &&
+    typeof value.ref === 'string' &&
+    (value.value === undefined || typeof value.value === 'string') &&
+    (value.footprint === undefined || typeof value.footprint === 'string')
+  )
+}
+
+function toSchematicOutcome(
+  schematicPath: string,
+  raw: unknown,
+): CanvasSchematicOutcome {
+  if (!isObject(raw)) {
+    throw new CanvasError('CANVAS_SCHEMATIC_UNAVAILABLE', 'Thor returned no schematic payload.')
+  }
+  const details = isObject(raw.details) ? raw.details : {}
+  if (raw.passed !== true) {
+    const errors = Array.isArray(raw.errors) ? raw.errors : []
+    const codes = errors
+      .map((item) => (isObject(item) && typeof item.code === 'string' ? item.code : ''))
+      .filter((code) => code.length > 0)
+    throw new CanvasError(
+      'CANVAS_SCHEMATIC_UNAVAILABLE',
+      `Thor schematic export failed${codes.length > 0 ? ` (${codes.join(', ')})` : ''}.`,
+    )
+  }
+  if (typeof details.svgPath !== 'string' || details.svgPath.length === 0) {
+    throw new CanvasError(
+      'CANVAS_SCHEMATIC_UNAVAILABLE',
+      'Thor schematic payload is missing details.svgPath.',
+    )
+  }
+  let svg: string
+  let svgBytes: number
+  try {
+    svg = readFileSync(details.svgPath, 'utf8')
+    svgBytes = Buffer.byteLength(svg, 'utf8')
+  } catch (failure: unknown) {
+    throw new CanvasError(
+      'CANVAS_SCHEMATIC_UNAVAILABLE',
+      `Schematic SVG could not be read: ${failure instanceof Error ? failure.message : String(failure)}`,
+    )
+  }
+  if (svgBytes > MAX_SCHEMATIC_SVG_BYTES) {
+    throw new CanvasError(
+      'CANVAS_SCHEMATIC_UNAVAILABLE',
+      `Schematic SVG is ${svgBytes} bytes; the canvas limit is ${MAX_SCHEMATIC_SVG_BYTES}.`,
+    )
+  }
+
+  const components = Array.isArray(details.components)
+    ? details.components.filter(isSchematicComponent)
+    : []
+  const nets = Array.isArray(details.nets) ? details.nets.filter(isSchematicNet) : []
   return {
+    schematicPath,
+    svgPath: details.svgPath,
+    svg,
+    svgBytes,
+    libraryVersion: typeof raw.library_version === 'string' ? raw.library_version : 'unknown',
+    componentCount:
+      typeof details.componentCount === 'number' ? details.componentCount : components.length,
+    netCount: typeof details.netCount === 'number' ? details.netCount : nets.length,
+    truncated: details.truncated === true,
+    components,
+    nets,
+  }
+}
+
+function toGateReport(stage: DesignStage, result: AdvanceStageResult): CanvasGateReport {  return {
     stage,
     at: new Date().toISOString(),
     passed: result.passed,
@@ -230,6 +365,11 @@ export interface CanvasService {
       signal?: AbortSignal
     },
   ): Promise<CanvasMeshOutcome>
+  /** Export the schematic SVG and parsed netlist for the electrical view. */
+  schematic(
+    canvasId: string,
+    input?: { schematicPath?: string; signal?: AbortSignal },
+  ): Promise<CanvasSchematicOutcome>
   removeModule(canvasId: string, moduleId: string, expectedRevision?: number): CanvasSnapshot
   markHotspot(
     canvasId: string,
@@ -247,6 +387,8 @@ export interface CanvasServiceOptions {
   runGate?: CanvasGateRunner
   /** STEP mesh runner; absent when Magni is not mounted. */
   runMesh?: CanvasMeshRunner
+  /** Schematic runner; absent when Thor does not expose exportSchematic. */
+  runSchematic?: CanvasSchematicRunner
 }
 
 export class HermodCanvasService implements CanvasService {
@@ -255,6 +397,7 @@ export class HermodCanvasService implements CanvasService {
   readonly #moduleImpactRules: readonly ModuleImpactRule[]
   readonly #runGate: CanvasGateRunner | undefined
   readonly #runMesh: CanvasMeshRunner | undefined
+  readonly #runSchematic: CanvasSchematicRunner | undefined
 
   constructor(store: CanvasStore, options: CanvasServiceOptions = {}) {
     this.#store = store
@@ -262,6 +405,7 @@ export class HermodCanvasService implements CanvasService {
     this.#moduleImpactRules = options.moduleImpactRules ?? DEFAULT_MODULE_IMPACT_RULES
     this.#runGate = options.runGate
     this.#runMesh = options.runMesh
+    this.#runSchematic = options.runSchematic
   }
 
   #emit(action: CanvasEventAction, summary: string, canvas: CanvasSnapshot): void {
@@ -431,6 +575,36 @@ export class HermodCanvasService implements CanvasService {
       ...(input.signal === undefined ? {} : { signal: input.signal }),
     })
     return toMeshOutcome(stepPath, raw)
+  }
+
+  async schematic(
+    canvasId: string,
+    input: { schematicPath?: string; signal?: AbortSignal } = {},
+  ): Promise<CanvasSchematicOutcome> {
+    if (this.#runSchematic === undefined) {
+      throw new CanvasError(
+        'CANVAS_SCHEMATIC_UNAVAILABLE',
+        'The electrical schematic service is not mounted; install Thor.',
+      )
+    }
+    const canvas = this.#store.get(canvasId)
+    const fromContract = canvas.contract.schematicPath
+    const schematicPath =
+      input.schematicPath ??
+      (typeof fromContract === 'string' && fromContract.trim().length > 0
+        ? fromContract
+        : undefined)
+    if (schematicPath === undefined) {
+      throw new CanvasError(
+        'CANVAS_SCHEMATIC_UNAVAILABLE',
+        'Contract field "schematicPath" is empty; set the schematic before loading the schematic view.',
+      )
+    }
+    const raw = await this.#runSchematic({
+      schematicPath,
+      ...(input.signal === undefined ? {} : { signal: input.signal }),
+    })
+    return toSchematicOutcome(schematicPath, raw)
   }
 
   markHotspot(
@@ -609,6 +783,14 @@ export async function dispatchCanvas(
           ...(readOptionalNumber(input, 'maxTriangles') === undefined
             ? {}
             : { maxTriangles: readOptionalNumber(input, 'maxTriangles') }),
+        })
+        return { ok: true, value: value as unknown as JsonValue }
+      }
+      case 'schematic': {
+        const value = await service.schematic(readString(input, 'canvasId'), {
+          ...(typeof input.schematicPath === 'string'
+            ? { schematicPath: input.schematicPath }
+            : {}),
         })
         return { ok: true, value: value as unknown as JsonValue }
       }

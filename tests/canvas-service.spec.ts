@@ -1,3 +1,6 @@
+import { mkdtempSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { CanvasError, CanvasStore } from '../src/canvas.js'
 import {
@@ -304,6 +307,89 @@ describe('HermodCanvasService', () => {
 
     await expect(service.mesh(canvas.id)).rejects.toMatchObject({
       code: 'CANVAS_MESH_UNAVAILABLE',
+    })
+  })
+
+  it('exports the schematic SVG and parsed netlist through the schematic runner', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'heimdall-schematic-'))
+    const svgPath = join(dir, 'board.svg')
+    writeFileSync(
+      svgPath,
+      '<svg><g class="stroked-text"><desc>R1</desc></g></svg>',
+      'utf8',
+    )
+    const store = makeStore()
+    const canvas = store.open({ stage: 'electrical' })
+    store.setContract(canvas.id, { schematicPath: '/boards/board.kicad_sch' })
+    const seen: string[] = []
+    const service = new HermodCanvasService(store, {
+      runSchematic: async (input) => {
+        seen.push(input.schematicPath)
+        return {
+          passed: true,
+          tool: 'thor_export_schematic',
+          library_version: 'hermod-thor-export-schematic@0.1.0',
+          evidence: [],
+          errors: [],
+          details: {
+            svgPath,
+            componentCount: 1,
+            netCount: 1,
+            truncated: false,
+            components: [{ ref: 'R1', value: '10k', footprint: 'R_0603' }],
+            nets: [
+              {
+                code: '1',
+                name: 'GND',
+                class: 'Default',
+                nodes: [{ ref: 'R1', pin: '2', pintype: 'passive' }],
+              },
+            ],
+          },
+        }
+      },
+    })
+
+    const outcome = await service.schematic(canvas.id)
+    expect(seen).toEqual(['/boards/board.kicad_sch'])
+    expect(outcome.svg).toContain('<desc>R1</desc>')
+    expect(outcome.components).toEqual([{ ref: 'R1', value: '10k', footprint: 'R_0603' }])
+    expect(outcome.nets[0]?.nodes[0]?.ref).toBe('R1')
+    expect(outcome.netCount).toBe(1)
+    expect(outcome.svgBytes).toBeGreaterThan(0)
+
+    const dispatched = await dispatchCanvas(service, 'schematic', { canvasId: canvas.id })
+    expect(dispatched.ok).toBe(true)
+  })
+
+  it('maps a failed schematic export to CANVAS_SCHEMATIC_UNAVAILABLE', async () => {
+    const store = makeStore()
+    const canvas = store.open({ stage: 'electrical' })
+    store.setContract(canvas.id, { schematicPath: '/boards/board.kicad_sch' })
+    const service = new HermodCanvasService(store, {
+      runSchematic: async () => ({
+        passed: false,
+        errors: [{ code: 'KICAD_MISSING', message: 'kicad-cli not found.' }],
+        details: {},
+      }),
+    })
+
+    await expect(service.schematic(canvas.id)).rejects.toMatchObject({
+      code: 'CANVAS_SCHEMATIC_UNAVAILABLE',
+      message: expect.stringContaining('KICAD_MISSING'),
+    })
+  })
+
+  it('reports schematic unavailability without a schematicPath or runner', async () => {
+    const store = makeStore()
+    const canvas = store.open({ stage: 'electrical' })
+    store.setContract(canvas.id, {})
+    const service = new HermodCanvasService(store, {
+      runSchematic: async () => ({ passed: true, details: {} }),
+    })
+
+    await expect(service.schematic(canvas.id)).rejects.toMatchObject({
+      code: 'CANVAS_SCHEMATIC_UNAVAILABLE',
     })
   })
 })
