@@ -14,6 +14,7 @@ import {
   DESIGN_PORT_DIRECTIONS,
   DESIGN_PORT_KINDS,
 } from './design-tree.js'
+import { SELECTION_SOURCES } from './selection.js'
 
 export const DECISION_NODE_SCHEMA = {
   type: 'object',
@@ -232,6 +233,70 @@ const DESIGN_PORT_SCHEMA = {
   },
 } as const
 
+const SELECTION_OFFER_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    supplier: { type: 'string', required: true },
+    sku: { type: 'string' },
+    stock: { type: 'number' },
+    moq: { type: 'number' },
+    leadTimeDays: { type: 'number' },
+    unitPrice: { type: 'number' },
+    currency: { type: 'string' },
+    url: { type: 'string' },
+    retrievedAt: { type: 'string' },
+  },
+} as const
+
+const SELECTION_EVIDENCE_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    kind: {
+      type: 'string',
+      required: true,
+      enum: ['datasheet', 'distributor', 'forum', 'manual'],
+    },
+    url: { type: 'string' },
+    retrievedAt: { type: 'string' },
+    license: { type: 'string' },
+    note: { type: 'string' },
+  },
+} as const
+
+const DESIGN_SELECTION_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    candidateId: { type: 'string', required: true },
+    mpn: { type: 'string', required: true },
+    manufacturer: { type: 'string', required: true },
+    selectionType: { type: 'string', required: true },
+    source: { type: 'string', required: true, enum: SELECTION_SOURCES },
+    quantity: { type: 'number', required: true },
+    locked: { type: 'boolean', required: true },
+    rationale: { type: 'string' },
+    offers: { type: 'array', required: true, items: SELECTION_OFFER_SCHEMA },
+    evidence: { type: 'array', required: true, items: SELECTION_EVIDENCE_SCHEMA },
+    boundAt: { type: 'string', required: true },
+  },
+} as const
+
+const DESIGN_ALTERNATE_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    candidateId: { type: 'string', required: true },
+    mpn: { type: 'string', required: true },
+    manufacturer: { type: 'string', required: true },
+    selectionType: { type: 'string', required: true },
+    source: { type: 'string', required: true, enum: SELECTION_SOURCES },
+    reason: { type: 'string' },
+    addedAt: { type: 'string', required: true },
+  },
+} as const
+
 const DESIGN_CARD_SCHEMA = {
   type: 'object',
   additionalProperties: false,
@@ -245,6 +310,9 @@ const DESIGN_CARD_SCHEMA = {
     ports: { type: 'array', required: true, items: DESIGN_PORT_SCHEMA },
     status: { type: 'string', required: true, enum: DESIGN_CARD_STATUSES },
     order: { type: 'number', required: true },
+    selectionType: { type: 'string' },
+    selection: DESIGN_SELECTION_SCHEMA,
+    alternates: { type: 'array', items: DESIGN_ALTERNATE_SCHEMA },
   },
 } as const
 

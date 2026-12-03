@@ -9,6 +9,12 @@
 
 import { randomUUID } from 'node:crypto'
 import type { JsonValue } from './canvas.js'
+import {
+  isDesignAlternate,
+  isDesignSelection,
+  type DesignAlternate,
+  type DesignSelection,
+} from './selection.js'
 
 export const DESIGN_CARD_KINDS = [
   'function',
@@ -69,6 +75,12 @@ export interface DesignCard {
   status: DesignCardStatus
   /** Sibling order under the same parent. */
   order: number
+  /** Dotted selection type; multi-level types are allowed. */
+  selectionType?: string
+  /** One primary component bound to this card. */
+  selection?: DesignSelection
+  /** Alternate parts kept beside the primary selection. */
+  alternates?: DesignAlternate[]
 }
 
 /** A typed cross-link between cards; the graph half of the model. */
@@ -191,7 +203,12 @@ export function isDesignCard(value: unknown): value is DesignCard {
     value.ports.every(isPort) &&
     isDesignCardStatus(value.status) &&
     typeof value.order === 'number' &&
-    Number.isFinite(value.order)
+    Number.isFinite(value.order) &&
+    (value.selectionType === undefined ||
+      (typeof value.selectionType === 'string' && value.selectionType.trim().length > 0)) &&
+    (value.selection === undefined || isDesignSelection(value.selection)) &&
+    (value.alternates === undefined ||
+      (Array.isArray(value.alternates) && value.alternates.every(isDesignAlternate)))
   )
 }
 
@@ -308,6 +325,7 @@ function card(
     summary?: string
     ports?: DesignCardPort[]
     contract?: Record<string, JsonValue>
+    selectionType?: string
   } = {},
 ): DesignCard {
   return {
@@ -320,6 +338,7 @@ function card(
     contract: options.contract ?? {},
     ports: options.ports ?? [],
     status: 'Proposed',
+    ...(options.selectionType === undefined ? {} : { selectionType: options.selectionType }),
   }
 }
 
@@ -351,11 +370,14 @@ export function createDesignTree(
   const powerIn = card(id(), power.id, 'function', '电源输入', 0, {
     summary: proposal.power,
     ports: [{ id: 'power-out', kind: 'power', direction: 'out', label: '原始电源' }],
+    selectionType: 'power.input',
   })
   const battery = card(id(), power.id, 'function', '电池与保护', 1, {
     ports: [{ id: 'power-out', kind: 'power', direction: 'out', label: '电池输出' }],
+    selectionType: 'power.protection',
   })
   const distribution = card(id(), power.id, 'electrical', '电源分配', 2, {
+    selectionType: 'power.distribution',
     ports: [
       { id: 'power-in', kind: 'power', direction: 'in', label: '输入' },
       { id: '5v-out', kind: 'power', direction: 'out', label: '5V' },
@@ -365,6 +387,7 @@ export function createDesignTree(
 
   const control = card(id(), root.id, 'function', '主控与感知', 1)
   const mcu = card(id(), control.id, 'function', '主控单元', 0, {
+    selectionType: 'compute.mcu',
     ports: [
       { id: 'power-in', kind: 'power', direction: 'in' },
       { id: 'i2c', kind: 'data', direction: 'bidir', label: 'I2C' },
@@ -373,6 +396,7 @@ export function createDesignTree(
     ],
   })
   const sensors = card(id(), control.id, 'function', '传感器采集', 1, {
+    selectionType: 'sense.temperature',
     ports: [
       { id: 'power-in', kind: 'power', direction: 'in' },
       { id: 'i2c', kind: 'data', direction: 'bidir', label: 'I2C' },
@@ -383,6 +407,7 @@ export function createDesignTree(
     summary: proposal.interfaces,
   })
   const display = card(id(), interaction.id, 'function', '显示与输入', 0, {
+    selectionType: 'interface.display',
     ports: [
       { id: 'power-in', kind: 'power', direction: 'in' },
       { id: 'i2c', kind: 'data', direction: 'bidir', label: 'I2C' },
@@ -390,6 +415,7 @@ export function createDesignTree(
   })
   const comm = card(id(), interaction.id, 'interface', '通信接口', 1, {
     summary: proposal.interfaces,
+    selectionType: 'interface.usb',
     ports: [
       { id: 'power-in', kind: 'power', direction: 'in' },
       { id: 'uart', kind: 'data', direction: 'bidir', label: 'UART' },
@@ -401,13 +427,17 @@ export function createDesignTree(
   })
   const enclosure = card(id(), structure.id, 'mechanical', '外壳', 0, {
     ports: [{ id: 'mech', kind: 'mechanical', direction: 'bidir', label: '安装面' }],
+    selectionType: 'mechanical.enclosure',
   })
   const assembly = card(id(), structure.id, 'mechanical', '装配与固定', 1, {
     ports: [{ id: 'mech', kind: 'mechanical', direction: 'bidir', label: '安装面' }],
+    selectionType: 'mechanical.mount',
   })
 
   const firmware = card(id(), root.id, 'function', '固件与逻辑', 4)
-  const architecture = card(id(), firmware.id, 'code', '固件架构', 0)
+  const architecture = card(id(), firmware.id, 'code', '固件架构', 0, {
+    selectionType: 'firmware.application',
+  })
   const testing = card(id(), firmware.id, 'test', '调试与测试', 1, {
     contract: { evidence: ['build', 'unit-test', 'bench-test'] },
   })

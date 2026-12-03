@@ -1,0 +1,293 @@
+/**
+ * Deterministic BOM rollup and procurement completeness checks.
+ *
+ * Rows are keyed by MPN + manufacturer across all cards, so a part reused by
+ * several functions appears once with the summed quantity. Locked contract BOM
+ * rows that are not bound to a card still appear (with no card references) so
+ * the rollup never hides committed purchases.
+ */
+
+import type { JsonValue } from './canvas.js'
+import type { DesignTree } from './design-tree.js'
+import type { SelectionOffer } from './selection.js'
+
+export interface BomRow {
+  key: string
+  mpn: string
+  manufacturer: string
+  quantity: number
+  cardIds: string[]
+  cardTitles: string[]
+  sources: string[]
+  offers: SelectionOffer[]
+  locked: boolean
+  risks: string[]
+}
+
+export interface BomMissingSelection {
+  cardId: string
+  title: string
+  selectionType: string
+}
+
+export interface BomCostTotal {
+  currency: string
+  amount: number
+}
+
+export interface BomAggregate {
+  rows: BomRow[]
+  totals: {
+    rowCount: number
+    quantity: number
+    missingSelections: number
+    riskRows: number
+    cost: BomCostTotal[]
+  }
+  missing: BomMissingSelection[]
+}
+
+export interface BomIssue {
+  code: string
+  message: string
+  cardId?: string
+  mpn?: string
+}
+
+export interface BomCompleteness {
+  passed: boolean
+  errors: BomIssue[]
+  warnings: BomIssue[]
+  aggregate: BomAggregate
+}
+
+interface ContractRow {
+  mpn?: unknown
+  manufacturer?: unknown
+  quantity?: unknown
+  supplier?: unknown
+  unitPrice?: unknown
+  currency?: unknown
+  leadTimeDays?: unknown
+  stock?: unknown
+  moq?: unknown
+}
+
+function asString(value: unknown): string | undefined {
+  return typeof value === 'string' && value.trim().length > 0 ? value.trim() : undefined
+}
+
+function asNumber(value: unknown): number | undefined {
+  if (typeof value === 'number' && Number.isFinite(value)) return value
+  if (typeof value === 'string' && value.trim() !== '') {
+    const parsed = Number(value)
+    return Number.isFinite(parsed) ? parsed : undefined
+  }
+  return undefined
+}
+
+function contractRows(contract: Record<string, JsonValue>): ContractRow[] {
+  const rows: ContractRow[] = []
+  for (const field of ['bom', 'sourcingBom'] as const) {
+    const value = contract[field]
+    if (!Array.isArray(value)) continue
+    for (const entry of value) {
+      if (typeof entry === 'object' && entry !== null && !Array.isArray(entry)) {
+        rows.push(entry as ContractRow)
+      }
+    }
+  }
+  return rows
+}
+
+function riskFor(row: Omit<BomRow, 'risks'>): string[] {
+  const risks: string[] = []
+  const offer = row.offers[0]
+  if (offer === undefined) {
+    risks.push('NO_OFFER')
+    return risks
+  }
+  if (offer.stock !== undefined && offer.stock < row.quantity) risks.push('INSUFFICIENT_STOCK')
+  if (offer.moq !== undefined && offer.moq > row.quantity) risks.push('BELOW_MOQ')
+  if (offer.leadTimeDays !== undefined && offer.leadTimeDays > 30) risks.push('LONG_LEAD_TIME')
+  return risks
+}
+
+function offerFromContract(row: ContractRow): SelectionOffer | undefined {
+  const supplier = asString(row.supplier)
+  if (supplier === undefined) return undefined
+  return {
+    supplier,
+    ...(asNumber(row.stock) === undefined ? {} : { stock: asNumber(row.stock) }),
+    ...(asNumber(row.moq) === undefined ? {} : { moq: asNumber(row.moq) }),
+    ...(asNumber(row.leadTimeDays) === undefined
+      ? {}
+      : { leadTimeDays: asNumber(row.leadTimeDays) }),
+    ...(asNumber(row.unitPrice) === undefined
+      ? {}
+      : { unitPrice: asNumber(row.unitPrice) }),
+    ...(asString(row.currency) === undefined ? {} : { currency: asString(row.currency) }),
+  }
+}
+
+function fingerprint(mpn: string, manufacturer: string): string {
+  return `${mpn.toLowerCase()}\u0000${manufacturer.toLowerCase()}`
+}
+
+function mergeOffer(row: BomRow, offer: SelectionOffer): void {
+  if (row.offers.some((entry) => entry.supplier === offer.supplier)) return
+  row.offers.push(offer)
+}
+
+/** Aggregate selected parts and locked contract BOM rows into one BOM. */
+export function aggregateBom(
+  tree: DesignTree,
+  contract: Record<string, JsonValue>,
+): BomAggregate {
+  const rows = new Map<string, BomRow>()
+  const missing: BomMissingSelection[] = []
+
+  for (const card of tree.cards) {
+    if (card.selectionType === undefined) continue
+    if (card.selection === undefined) {
+      if (card.status !== 'Rejected') {
+        missing.push({
+          cardId: card.id,
+          title: card.title,
+          selectionType: card.selectionType,
+        })
+      }
+      continue
+    }
+    const selection = card.selection
+    const key = fingerprint(selection.mpn, selection.manufacturer)
+    let row = rows.get(key)
+    if (row === undefined) {
+      row = {
+        key,
+        mpn: selection.mpn,
+        manufacturer: selection.manufacturer,
+        quantity: 0,
+        cardIds: [],
+        cardTitles: [],
+        sources: [],
+        offers: [],
+        locked: selection.locked,
+        risks: [],
+      }
+      rows.set(key, row)
+    }
+    row.quantity += selection.quantity
+    row.cardIds.push(card.id)
+    row.cardTitles.push(card.title)
+    if (!row.sources.includes(selection.source)) row.sources.push(selection.source)
+    row.locked = row.locked && selection.locked
+    for (const offer of selection.offers) mergeOffer(row, offer)
+  }
+
+  for (const entry of contractRows(contract)) {
+    const mpn = asString(entry.mpn)
+    if (mpn === undefined) continue
+    const manufacturer = asString(entry.manufacturer) ?? '未知厂商'
+    const key = fingerprint(mpn, manufacturer)
+    const quantity = Math.max(1, asNumber(entry.quantity) ?? 1)
+    const existing = rows.get(key)
+    if (existing !== undefined) {
+      if (!existing.sources.includes('contract-bom')) existing.sources.push('contract-bom')
+      const offer = offerFromContract(entry)
+      if (offer !== undefined) mergeOffer(existing, offer)
+      continue
+    }
+    const row: BomRow = {
+      key,
+      mpn,
+      manufacturer,
+      quantity,
+      cardIds: [],
+      cardTitles: [],
+      sources: ['contract-bom'],
+      offers: [],
+      locked: true,
+      risks: [],
+    }
+    const offer = offerFromContract(entry)
+    if (offer !== undefined) row.offers.push(offer)
+    rows.set(key, row)
+  }
+
+  const result: BomRow[] = [...rows.values()].map((row) => ({
+    ...row,
+    risks: riskFor(row),
+  }))
+  result.sort((left, right) => left.mpn.localeCompare(right.mpn))
+
+  const costByCurrency = new Map<string, number>()
+  for (const row of result) {
+    const offer = row.offers[0]
+    if (offer?.unitPrice === undefined) continue
+    const currency = offer.currency ?? 'CNY'
+    costByCurrency.set(
+      currency,
+      (costByCurrency.get(currency) ?? 0) + offer.unitPrice * row.quantity,
+    )
+  }
+
+  return {
+    rows: result,
+    totals: {
+      rowCount: result.length,
+      quantity: result.reduce((sum, row) => sum + row.quantity, 0),
+      missingSelections: missing.length,
+      riskRows: result.filter((row) => row.risks.length > 0).length,
+      cost: [...costByCurrency.entries()].map(([currency, amount]) => ({
+        currency,
+        amount: Math.round(amount * 100) / 100,
+      })),
+    },
+    missing,
+  }
+}
+
+/** Deterministic procurement gate over one BOM rollup. */
+export function bomCompleteness(aggregate: BomAggregate): BomCompleteness {
+  const errors: BomIssue[] = []
+  const warnings: BomIssue[] = []
+  for (const missing of aggregate.missing) {
+    errors.push({
+      code: 'SELECTION_MISSING',
+      message: `功能卡「${missing.title}」缺少主选型（${missing.selectionType}）。`,
+      cardId: missing.cardId,
+    })
+  }
+  for (const row of aggregate.rows) {
+    if (row.risks.includes('NO_OFFER')) {
+      warnings.push({
+        code: 'BOM_NO_OFFER',
+        message: `${row.mpn} 没有可采购报价。`,
+        mpn: row.mpn,
+      })
+    }
+    if (row.risks.includes('INSUFFICIENT_STOCK')) {
+      warnings.push({
+        code: 'BOM_INSUFFICIENT_STOCK',
+        message: `${row.mpn} 库存低于需求数量 ${row.quantity}。`,
+        mpn: row.mpn,
+      })
+    }
+    if (row.risks.includes('BELOW_MOQ')) {
+      warnings.push({
+        code: 'BOM_BELOW_MOQ',
+        message: `${row.mpn} 的需求数量低于供应商 MOQ。`,
+        mpn: row.mpn,
+      })
+    }
+    if (row.risks.includes('LONG_LEAD_TIME')) {
+      warnings.push({
+        code: 'BOM_LONG_LEAD_TIME',
+        message: `${row.mpn} 交期超过 30 天。`,
+        mpn: row.mpn,
+      })
+    }
+  }
+  return { passed: errors.length === 0, errors, warnings, aggregate }
+}

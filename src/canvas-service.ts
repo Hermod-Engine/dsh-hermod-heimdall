@@ -32,6 +32,24 @@ import {
 } from './impacts.js'
 import { isDesignStage, type DesignStage } from './stages.js'
 import {
+  selectionFromCandidate,
+  selectionTypeCompatible,
+  selectionTypeSpec,
+  SELECTION_TYPES,
+  type DesignSelection,
+  type SelectionEvidence,
+  type DesignAlternate,
+  type SelectionOffer,
+  type SelectionTypeSpec,
+} from './selection.js'
+import type { DesignCardPort } from './design-tree.js'
+import {
+  aggregateBom,
+  bomCompleteness,
+  type BomAggregate,
+  type BomCompleteness,
+} from './bom.js'
+import {
   connectCards,
   createDesignTree,
   disconnectEdge,
@@ -245,6 +263,184 @@ export type CanvasSchematicRunner = (input: {
   signal?: AbortSignal
 }) => Promise<unknown>
 
+/** One candidate component card returned by Mimir. */
+export interface CanvasCandidate {
+  id: string
+  mpn: string
+  manufacturer: string
+  description?: string
+  selectionTypes: string[]
+  attributes: Record<string, JsonValue>
+  ports: DesignCardPort[]
+  offers: SelectionOffer[]
+  evidence: SelectionEvidence[]
+  tier: 'S' | 'A' | 'P' | 'B'
+  confidence: 'low' | 'medium' | 'high'
+  source: string
+}
+
+/** Candidate search outcome with the contract-BOM merge count. */
+export interface CanvasCandidateOutcome {
+  candidates: CanvasCandidate[]
+  count: number
+  contractBomRows: number
+  libraryVersion: string
+  selectionType?: string
+}
+
+/** Minimal candidate payload accepted when binding a selection. */
+export interface SelectionCandidateInput {
+  id: string
+  mpn: string
+  manufacturer: string
+  selectionTypes?: string[]
+  source?: string
+  offers?: SelectionOffer[]
+  evidence?: SelectionEvidence[]
+}
+
+/** Minimal Mimir knowledge service shape used for candidate search. */
+export interface CandidateServiceLike {
+  searchCandidates(
+    query: {
+      selectionType?: string
+      text?: string
+      mpn?: string
+      limit?: number
+    },
+    contractBom?: readonly unknown[],
+  ): unknown
+}
+
+/** Candidate callback wired by Heimdall's plugin entry to Mimir. */
+export type CanvasCandidateRunner = (input: {
+  selectionType?: string
+  text?: string
+  mpn?: string
+  limit?: number
+  bom: unknown[]
+  signal?: AbortSignal
+}) => Promise<unknown>
+
+function isCandidatePort(value: unknown): value is DesignCardPort {
+  return (
+    isObject(value) &&
+    typeof value.id === 'string' &&
+    (value.kind === 'power' || value.kind === 'data' || value.kind === 'mechanical') &&
+    (value.direction === 'in' || value.direction === 'out' || value.direction === 'bidir') &&
+    (value.label === undefined || typeof value.label === 'string')
+  )
+}
+
+function isSelectionOffer(value: unknown): value is SelectionOffer {
+  return (
+    isObject(value) &&
+    typeof value.supplier === 'string' &&
+    (value.sku === undefined || typeof value.sku === 'string') &&
+    (value.stock === undefined || typeof value.stock === 'number') &&
+    (value.moq === undefined || typeof value.moq === 'number') &&
+    (value.leadTimeDays === undefined || typeof value.leadTimeDays === 'number') &&
+    (value.unitPrice === undefined || typeof value.unitPrice === 'number') &&
+    (value.currency === undefined || typeof value.currency === 'string') &&
+    (value.url === undefined || typeof value.url === 'string') &&
+    (value.retrievedAt === undefined || typeof value.retrievedAt === 'string')
+  )
+}
+
+function isSelectionEvidence(value: unknown): value is SelectionEvidence {
+  return (
+    isObject(value) &&
+    (value.kind === 'datasheet' ||
+      value.kind === 'distributor' ||
+      value.kind === 'forum' ||
+      value.kind === 'manual') &&
+    (value.url === undefined || typeof value.url === 'string') &&
+    (value.retrievedAt === undefined || typeof value.retrievedAt === 'string') &&
+    (value.license === undefined || typeof value.license === 'string') &&
+    (value.note === undefined || typeof value.note === 'string')
+  )
+}
+
+function toCandidate(value: unknown): CanvasCandidate | undefined {
+  if (
+    !isObject(value) ||
+    typeof value.id !== 'string' ||
+    typeof value.mpn !== 'string' ||
+    value.mpn.trim() === '' ||
+    typeof value.manufacturer !== 'string'
+  ) {
+    return undefined
+  }
+  const selectionTypes = Array.isArray(value.selectionTypes)
+    ? value.selectionTypes.filter((entry): entry is string => typeof entry === 'string')
+    : []
+  const attributes: Record<string, JsonValue> = {}
+  if (isObject(value.attributes)) {
+    for (const [key, entry] of Object.entries(value.attributes)) {
+      if (
+        entry === null ||
+        typeof entry === 'string' ||
+        typeof entry === 'number' ||
+        typeof entry === 'boolean'
+      ) {
+        attributes[key] = entry
+      }
+    }
+  }
+  return {
+    id: value.id,
+    mpn: value.mpn,
+    manufacturer: value.manufacturer,
+    ...(typeof value.description === 'string' ? { description: value.description } : {}),
+    selectionTypes,
+    attributes,
+    ports: Array.isArray(value.ports) ? value.ports.filter(isCandidatePort) : [],
+    offers: Array.isArray(value.offers) ? value.offers.filter(isSelectionOffer) : [],
+    evidence: Array.isArray(value.evidence) ? value.evidence.filter(isSelectionEvidence) : [],
+    tier:
+      value.tier === 'S' || value.tier === 'A' || value.tier === 'P' || value.tier === 'B'
+        ? value.tier
+        : 'B',
+    confidence:
+      value.confidence === 'high' || value.confidence === 'medium' || value.confidence === 'low'
+        ? value.confidence
+        : 'low',
+    source: typeof value.source === 'string' ? value.source : 'manual',
+  }
+}
+
+function toCandidateOutcome(
+  raw: unknown,
+  selectionType: string | undefined,
+): CanvasCandidateOutcome {
+  if (!isObject(raw)) {
+    return {
+      candidates: [],
+      count: 0,
+      contractBomRows: 0,
+      libraryVersion: 'unknown',
+      ...(selectionType === undefined ? {} : { selectionType }),
+    }
+  }
+  const candidates = Array.isArray(raw.candidates)
+    ? raw.candidates.map(toCandidate).filter((entry): entry is CanvasCandidate => entry !== undefined)
+    : []
+  return {
+    candidates,
+    count: typeof raw.count === 'number' ? raw.count : candidates.length,
+    contractBomRows: typeof raw.contractBomRows === 'number' ? raw.contractBomRows : 0,
+    libraryVersion: typeof raw.libraryVersion === 'string' ? raw.libraryVersion : 'unknown',
+    ...(selectionType === undefined ? {} : { selectionType }),
+  }
+}
+
+function contractBomRows(contract: Record<string, JsonValue>): unknown[] {
+  const rows: unknown[] = []
+  if (Array.isArray(contract.bom)) rows.push(...contract.bom)
+  if (Array.isArray(contract.sourcingBom)) rows.push(...contract.sourcingBom)
+  return rows
+}
+
 /** Largest SVG Heimdall will inline into the canvas RPC response. */
 const MAX_SCHEMATIC_SVG_BYTES = 2_000_000
 
@@ -420,6 +616,12 @@ export interface CanvasService {
     status: string,
     expectedRevision?: number,
   ): CanvasSnapshot
+  setTreeCardSelectionType(
+    canvasId: string,
+    cardId: string,
+    selectionType: string,
+    expectedRevision?: number,
+  ): CanvasSnapshot
   revise(
     canvasId: string,
     patch: Record<string, JsonValue>,
@@ -464,7 +666,52 @@ export interface CanvasService {
     canvasId: string,
     input?: { schematicPath?: string; signal?: AbortSignal },
   ): Promise<CanvasSchematicOutcome>
+  /** Built-in selection type registry, including multi-level types. */
+  selectionTypes(): SelectionTypeSpec[]
+  /** Search Mimir's LCSC-first pool, merged with the contract's locked BOM. */
+  candidates(
+    canvasId: string,
+    input: {
+      cardId?: string
+      selectionType?: string
+      text?: string
+      mpn?: string
+      limit?: number
+      signal?: AbortSignal
+    },
+  ): Promise<CanvasCandidateOutcome>
+  /** Bind one primary component to a card; alternates are reset. */
+  bindSelection(
+    canvasId: string,
+    input: {
+      cardId: string
+      candidate: SelectionCandidateInput
+      quantity?: number
+      rationale?: string
+    },
+    expectedRevision?: number,
+  ): CanvasSnapshot
+  /** Keep an alternate part beside the primary selection. */
+  addAlternate(
+    canvasId: string,
+    input: {
+      cardId: string
+      candidate: SelectionCandidateInput
+      reason?: string
+    },
+    expectedRevision?: number,
+  ): CanvasSnapshot
+  removeAlternate(
+    canvasId: string,
+    cardId: string,
+    mpn: string,
+    expectedRevision?: number,
+  ): CanvasSnapshot
   removeModule(canvasId: string, moduleId: string, expectedRevision?: number): CanvasSnapshot
+  /** Aggregate selected parts and locked contract BOM rows. */
+  bom(canvasId: string): BomAggregate
+  /** Deterministic procurement completeness gate over the BOM rollup. */
+  bomCompleteness(canvasId: string): BomCompleteness
   markHotspot(
     canvasId: string,
     input: { level: RiskLevel; reason: string; target: RiskHotspotTarget },
@@ -483,6 +730,8 @@ export interface CanvasServiceOptions {
   runMesh?: CanvasMeshRunner
   /** Schematic runner; absent when Thor does not expose exportSchematic. */
   runSchematic?: CanvasSchematicRunner
+  /** Candidate runner; absent when Mimir is not mounted. */
+  runCandidates?: CanvasCandidateRunner
 }
 
 export class HermodCanvasService implements CanvasService {
@@ -492,6 +741,7 @@ export class HermodCanvasService implements CanvasService {
   readonly #runGate: CanvasGateRunner | undefined
   readonly #runMesh: CanvasMeshRunner | undefined
   readonly #runSchematic: CanvasSchematicRunner | undefined
+  readonly #runCandidates: CanvasCandidateRunner | undefined
 
   constructor(store: CanvasStore, options: CanvasServiceOptions = {}) {
     this.#store = store
@@ -500,6 +750,7 @@ export class HermodCanvasService implements CanvasService {
     this.#runGate = options.runGate
     this.#runMesh = options.runMesh
     this.#runSchematic = options.runSchematic
+    this.#runCandidates = options.runCandidates
   }
 
   #updateTree(
@@ -576,6 +827,39 @@ export class HermodCanvasService implements CanvasService {
       (tree) =>
         setCardStatus(tree, cardId, status as Parameters<typeof setCardStatus>[2]),
       `设计树卡片状态已更新为 ${status}。`,
+      expectedRevision,
+    )
+  }
+
+  setTreeCardSelectionType(
+    canvasId: string,
+    cardId: string,
+    selectionType: string,
+    expectedRevision?: number,
+  ): CanvasSnapshot {
+    const normalized = selectionType.trim()
+    if (normalized === '' || normalized.split('.').some((part) => part.length === 0)) {
+      throw new CanvasError(
+        'CANVAS_SELECTION_INVALID',
+        `Invalid selection type ${JSON.stringify(selectionType)}.`,
+      )
+    }
+    return this.#updateTree(
+      canvasId,
+      (tree) => {
+        const card = tree.cards.find((entry) => entry.id === cardId)
+        if (card === undefined) throw new Error(`unknown card ${cardId}`)
+        card.selectionType = normalized
+        if (
+          card.selection !== undefined &&
+          !selectionTypeCompatible(card.selection.selectionType, normalized)
+        ) {
+          card.selection = undefined
+          card.alternates = []
+        }
+        return tree
+      },
+      `已更新选型类型为 ${normalized}。`,
       expectedRevision,
     )
   }
@@ -796,6 +1080,210 @@ export class HermodCanvasService implements CanvasService {
     return toSchematicOutcome(schematicPath, raw)
   }
 
+  selectionTypes(): SelectionTypeSpec[] {
+    return structuredClone(SELECTION_TYPES) as SelectionTypeSpec[]
+  }
+
+  async candidates(
+    canvasId: string,
+    input: {
+      cardId?: string
+      selectionType?: string
+      text?: string
+      mpn?: string
+      limit?: number
+      signal?: AbortSignal
+    } = {},
+  ): Promise<CanvasCandidateOutcome> {
+    if (this.#runCandidates === undefined) {
+      throw new CanvasError(
+        'CANVAS_SELECTION_UNAVAILABLE',
+        'The knowledge candidate service is not mounted; install Mimir.',
+      )
+    }
+    const canvas = this.#store.get(canvasId)
+    let selectionType = input.selectionType
+    if (input.cardId !== undefined) {
+      const card = canvas.tree?.cards.find((entry) => entry.id === input.cardId)
+      if (card === undefined) {
+        throw new CanvasError(
+          'CANVAS_TREE_INVALID',
+          `Canvas ${canvasId} has no card ${input.cardId}.`,
+        )
+      }
+      selectionType = selectionType ?? card.selectionType
+    }
+    if (selectionType !== undefined && selectionTypeSpec(selectionType) === undefined) {
+      // Multi-level user types are allowed even when not pre-registered.
+      if (selectionType.split('.').some((part) => part.length === 0)) {
+        throw new CanvasError(
+          'CANVAS_SELECTION_INVALID',
+          `Invalid selection type ${selectionType}.`,
+        )
+      }
+    }
+    try {
+      const raw = await this.#runCandidates({
+        ...(selectionType === undefined ? {} : { selectionType }),
+        ...(input.text === undefined ? {} : { text: input.text }),
+        ...(input.mpn === undefined ? {} : { mpn: input.mpn }),
+        ...(input.limit === undefined ? {} : { limit: input.limit }),
+        bom: contractBomRows(canvas.contract),
+        ...(input.signal === undefined ? {} : { signal: input.signal }),
+      })
+      return toCandidateOutcome(raw, selectionType)
+    } catch (error) {
+      if (error instanceof CanvasError) throw error
+      throw new CanvasError(
+        'CANVAS_SELECTION_UNAVAILABLE',
+        error instanceof Error ? error.message : String(error),
+      )
+    }
+  }
+
+  bindSelection(
+    canvasId: string,
+    input: {
+      cardId: string
+      candidate: SelectionCandidateInput
+      quantity?: number
+      rationale?: string
+    },
+    expectedRevision?: number,
+  ): CanvasSnapshot {
+    return this.#updateTree(
+      canvasId,
+      (tree) => {
+        const card = tree.cards.find((entry) => entry.id === input.cardId)
+        if (card === undefined) throw new Error(`unknown card ${input.cardId}`)
+        if (card.selectionType === undefined) {
+          throw new Error(`card ${input.cardId} has no selection type`)
+        }
+        const candidate = toCandidate(input.candidate)
+        if (candidate === undefined) throw new Error('candidate must have id, mpn and manufacturer')
+        if (
+          candidate.selectionTypes.length > 0 &&
+          !candidate.selectionTypes.some((type) =>
+            selectionTypeCompatible(type, card.selectionType!),
+          )
+        ) {
+          throw new Error(
+            `candidate ${candidate.mpn} is not compatible with ${card.selectionType}`,
+          )
+        }
+        const quantity = input.quantity ?? 1
+        if (!Number.isFinite(quantity) || quantity <= 0) {
+          throw new Error('quantity must be a positive number')
+        }
+        card.selection = selectionFromCandidate(
+          candidate,
+          card.selectionType,
+          quantity,
+          new Date().toISOString(),
+          input.rationale,
+        )
+        card.alternates = []
+        return tree
+      },
+      `已绑定主选型 ${input.candidate.mpn}。`,
+      expectedRevision,
+    )
+  }
+
+  addAlternate(
+    canvasId: string,
+    input: {
+      cardId: string
+      candidate: SelectionCandidateInput
+      reason?: string
+    },
+    expectedRevision?: number,
+  ): CanvasSnapshot {
+    return this.#updateTree(
+      canvasId,
+      (tree) => {
+        const card = tree.cards.find((entry) => entry.id === input.cardId)
+        if (card === undefined) throw new Error(`unknown card ${input.cardId}`)
+        if (card.selection === undefined) {
+          throw new Error('bind a primary selection before adding alternates')
+        }
+        const candidate = toCandidate(input.candidate)
+        if (candidate === undefined) throw new Error('candidate must have id, mpn and manufacturer')
+        if (
+          candidate.selectionTypes.length > 0 &&
+          !candidate.selectionTypes.some((type) =>
+            selectionTypeCompatible(type, card.selection!.selectionType),
+          )
+        ) {
+          throw new Error(
+            `candidate ${candidate.mpn} is not compatible with ${card.selection.selectionType}`,
+          )
+        }
+        if (candidate.mpn.toLowerCase() === card.selection.mpn.toLowerCase()) {
+          throw new Error('the primary selection cannot also be an alternate')
+        }
+        const alternates = card.alternates ?? []
+        if (alternates.some((entry) => entry.mpn.toLowerCase() === candidate.mpn.toLowerCase())) {
+          throw new Error(`alternate ${candidate.mpn} already exists`)
+        }
+        if (alternates.length >= 8) throw new Error('at most 8 alternates per card')
+        const source = (['mimir', 'contract-bom', 'manual', 'lcsc', 'forum'] as readonly string[]).includes(
+          candidate.source,
+        )
+          ? (candidate.source as DesignAlternate['source'])
+          : 'manual'
+        card.alternates = [
+          ...alternates,
+          {
+            candidateId: candidate.id,
+            mpn: candidate.mpn,
+            manufacturer: candidate.manufacturer,
+            selectionType: card.selection.selectionType,
+            source,
+            ...(input.reason === undefined ? {} : { reason: input.reason }),
+            addedAt: new Date().toISOString(),
+          },
+        ]
+        return tree
+      },
+      `已添加替代料 ${input.candidate.mpn}。`,
+      expectedRevision,
+    )
+  }
+
+  removeAlternate(
+    canvasId: string,
+    cardId: string,
+    mpn: string,
+    expectedRevision?: number,
+  ): CanvasSnapshot {
+    return this.#updateTree(
+      canvasId,
+      (tree) => {
+        const card = tree.cards.find((entry) => entry.id === cardId)
+        if (card === undefined) throw new Error(`unknown card ${cardId}`)
+        card.alternates = (card.alternates ?? []).filter(
+          (entry) => entry.mpn.toLowerCase() !== mpn.toLowerCase(),
+        )
+        return tree
+      },
+      `已移除替代料 ${mpn}。`,
+      expectedRevision,
+    )
+  }
+
+  bom(canvasId: string): BomAggregate {
+    const canvas = this.#store.get(canvasId)
+    if (canvas.tree === undefined) {
+      throw new CanvasError('CANVAS_TREE_INVALID', `Canvas ${canvasId} has no design tree.`)
+    }
+    return aggregateBom(canvas.tree, canvas.contract)
+  }
+
+  bomCompleteness(canvasId: string): BomCompleteness {
+    return bomCompleteness(this.bom(canvasId))
+  }
+
   markHotspot(
     canvasId: string,
     input: { level: RiskLevel; reason: string; target: RiskHotspotTarget },
@@ -889,6 +1377,67 @@ export async function dispatchCanvas(
         })
         return { ok: true, value: canvas as unknown as JsonValue }
       }
+      case 'bom.aggregate':
+        return { ok: true, value: service.bom(readString(input, 'canvasId')) as unknown as JsonValue }
+      case 'bom.completeness':
+        return {
+          ok: true,
+          value: service.bomCompleteness(readString(input, 'canvasId')) as unknown as JsonValue,
+        }
+      case 'selection.types':
+        return { ok: true, value: service.selectionTypes() as unknown as JsonValue }
+      case 'selection.candidates': {
+        const outcome = await service.candidates(readString(input, 'canvasId'), {
+          ...(typeof input.cardId === 'string' ? { cardId: input.cardId } : {}),
+          ...(typeof input.selectionType === 'string'
+            ? { selectionType: input.selectionType }
+            : {}),
+          ...(typeof input.text === 'string' ? { text: input.text } : {}),
+          ...(typeof input.mpn === 'string' ? { mpn: input.mpn } : {}),
+          ...(readOptionalNumber(input, 'limit') === undefined
+            ? {}
+            : { limit: readOptionalNumber(input, 'limit') }),
+        })
+        return { ok: true, value: outcome as unknown as JsonValue }
+      }
+      case 'selection.bind': {
+        const candidate = isObject(input.candidate) ? input.candidate : {}
+        const canvas = service.bindSelection(
+          readString(input, 'canvasId'),
+          {
+            cardId: readString(input, 'cardId'),
+            candidate: candidate as unknown as SelectionCandidateInput,
+            ...(readOptionalNumber(input, 'quantity') === undefined
+              ? {}
+              : { quantity: readOptionalNumber(input, 'quantity') }),
+            ...(typeof input.rationale === 'string' ? { rationale: input.rationale } : {}),
+          },
+          readOptionalNumber(input, 'expectedRevision'),
+        )
+        return { ok: true, value: canvas as unknown as JsonValue }
+      }
+      case 'selection.alternate': {
+        const candidate = isObject(input.candidate) ? input.candidate : {}
+        const canvas = service.addAlternate(
+          readString(input, 'canvasId'),
+          {
+            cardId: readString(input, 'cardId'),
+            candidate: candidate as unknown as SelectionCandidateInput,
+            ...(typeof input.reason === 'string' ? { reason: input.reason } : {}),
+          },
+          readOptionalNumber(input, 'expectedRevision'),
+        )
+        return { ok: true, value: canvas as unknown as JsonValue }
+      }
+      case 'selection.alternate.remove': {
+        const canvas = service.removeAlternate(
+          readString(input, 'canvasId'),
+          readString(input, 'cardId'),
+          readString(input, 'mpn'),
+          readOptionalNumber(input, 'expectedRevision'),
+        )
+        return { ok: true, value: canvas as unknown as JsonValue }
+      }
       case 'tree.propose': {
         const canvas = service.proposeTree(
           readString(input, 'canvasId'),
@@ -930,6 +1479,15 @@ export async function dispatchCanvas(
         const canvas = service.disconnectTreeEdge(
           readString(input, 'canvasId'),
           readString(input, 'edgeId'),
+          readOptionalNumber(input, 'expectedRevision'),
+        )
+        return { ok: true, value: canvas as unknown as JsonValue }
+      }
+      case 'tree.card.selection-type': {
+        const canvas = service.setTreeCardSelectionType(
+          readString(input, 'canvasId'),
+          readString(input, 'cardId'),
+          readString(input, 'selectionType'),
           readOptionalNumber(input, 'expectedRevision'),
         )
         return { ok: true, value: canvas as unknown as JsonValue }

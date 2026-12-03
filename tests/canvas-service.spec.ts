@@ -571,3 +571,141 @@ describe('DesignTree editing endpoints', () => {
     expect(invalid).toMatchObject({ ok: false, error: { code: 'CANVAS_TREE_INVALID' } })
   })
 })
+
+describe('selection candidates and binding', () => {
+  const candidate = {
+    id: 'lcsc_C2913203',
+    mpn: 'ESP32-S3-WROOM-1-N8R8',
+    manufacturer: 'Espressif',
+    selectionTypes: ['compute.mcu'],
+    attributes: { voltageMin: 3, voltageMax: 3.6 },
+    ports: [{ id: 'power-in', kind: 'power', direction: 'in' }],
+    offers: [{ supplier: 'LCSC', stock: 1520, unitPrice: 18.5, currency: 'CNY' }],
+    evidence: [{ kind: 'datasheet' as const, url: 'https://example.test/esp32.pdf' }],
+    tier: 'A',
+    confidence: 'medium',
+    source: 'lcsc',
+  }
+
+  function makeService(seen: unknown[]): { service: HermodCanvasService; store: CanvasStore } {
+    const store = makeStore()
+    const service = new HermodCanvasService(store, {
+      runCandidates: async (input) => {
+        seen.push(input)
+        return {
+          candidates: [candidate],
+          count: 1,
+          contractBomRows: input.bom.length,
+          libraryVersion: 'mimir-candidates@0.1.0',
+        }
+      },
+    })
+    return { service, store }
+  }
+
+  it('searches with the card selection type and contract BOM, then binds', async () => {
+    const seen: unknown[] = []
+    const { service, store } = makeService(seen)
+    const canvas = store.open({ stage: 'sourcing' })
+    store.setContract(canvas.id, {
+      bom: [{ mpn: 'LOCKED-1', manufacturer: 'Acme', quantity: 2 }],
+    })
+    const withTree = service.proposeTree(canvas.id)
+    const mcu = withTree.tree!.cards.find((card) => card.title === '主控单元')!
+
+    const outcome = await service.candidates(canvas.id, { cardId: mcu.id })
+    expect(seen[0]).toMatchObject({
+      selectionType: 'compute.mcu',
+      bom: [{ mpn: 'LOCKED-1', manufacturer: 'Acme', quantity: 2 }],
+    })
+    expect(outcome.candidates[0]?.mpn).toBe('ESP32-S3-WROOM-1-N8R8')
+    expect(outcome.contractBomRows).toBe(1)
+    expect(outcome.selectionType).toBe('compute.mcu')
+
+    const bound = service.bindSelection(canvas.id, {
+      cardId: mcu.id,
+      candidate,
+      quantity: 2,
+      rationale: '主控余量充足',
+    })
+    const boundCard = bound.tree!.cards.find((card) => card.id === mcu.id)!
+    expect(boundCard.selection).toMatchObject({
+      mpn: 'ESP32-S3-WROOM-1-N8R8',
+      selectionType: 'compute.mcu',
+      quantity: 2,
+      locked: true,
+      source: 'lcsc',
+    })
+    expect(boundCard.alternates).toEqual([])
+
+    const alternated = service.addAlternate(canvas.id, {
+      cardId: mcu.id,
+      candidate: {
+        ...candidate,
+        id: 'lcsc_C2040',
+        mpn: 'RP2040',
+        manufacturer: 'Raspberry Pi',
+      },
+      reason: '缺货替代',
+    })
+    expect(
+      alternated.tree!.cards.find((card) => card.id === mcu.id)?.alternates,
+    ).toMatchObject([{ mpn: 'RP2040', reason: '缺货替代', source: 'lcsc' }])
+
+    expect(() =>
+      service.addAlternate(canvas.id, { cardId: mcu.id, candidate }),
+    ).toThrowError(CanvasError)
+    expect(() =>
+      service.bindSelection(canvas.id, {
+        cardId: mcu.id,
+        candidate: { ...candidate, selectionTypes: ['interface.usb'] },
+      }),
+    ).toThrowError(/not compatible/)
+
+    const removed = service.removeAlternate(canvas.id, mcu.id, 'rp2040')
+    expect(
+      removed.tree!.cards.find((card) => card.id === mcu.id)?.alternates,
+    ).toEqual([])
+  })
+
+  it('rejects selection calls when Mimir is not mounted', async () => {
+    const store = makeStore()
+    const canvas = store.open({ stage: 'sourcing' })
+    const service = new HermodCanvasService(store)
+    await expect(service.candidates(canvas.id, {})).rejects.toMatchObject({
+      code: 'CANVAS_SELECTION_UNAVAILABLE',
+    })
+  })
+
+  it('dispatches selection endpoints', async () => {
+    const seen: unknown[] = []
+    const { service, store } = makeService(seen)
+    const canvas = store.open({ stage: 'sourcing' })
+    const withTree = service.proposeTree(canvas.id)
+    const mcu = withTree.tree!.cards.find((card) => card.title === '主控单元')!
+
+    const types = await dispatchCanvas(service, 'selection.types', {})
+    expect(types.ok).toBe(true)
+    if (!types.ok) return
+    expect((types.value as unknown[]).length).toBeGreaterThanOrEqual(18)
+
+    const search = await dispatchCanvas(service, 'selection.candidates', {
+      canvasId: canvas.id,
+      cardId: mcu.id,
+    })
+    expect(search.ok).toBe(true)
+
+    const bind = await dispatchCanvas(service, 'selection.bind', {
+      canvasId: canvas.id,
+      cardId: mcu.id,
+      candidate,
+      quantity: 1,
+    })
+    expect(bind.ok).toBe(true)
+    if (!bind.ok) return
+    const bound = bind.value as { tree?: { cards: { id: string; selection?: { mpn: string } }[] } }
+    expect(bound.tree?.cards.find((card) => card.id === mcu.id)?.selection?.mpn).toBe(
+      'ESP32-S3-WROOM-1-N8R8',
+    )
+  })
+})

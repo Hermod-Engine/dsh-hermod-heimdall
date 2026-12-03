@@ -10,7 +10,11 @@ import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-client-connection'
 import './events.js'
 import { CanvasStore } from './canvas.js'
-import { CANVAS_SERVICE, HermodCanvasService } from './canvas-service.js'
+import {
+  CANVAS_SERVICE,
+  HermodCanvasService,
+  type CandidateServiceLike,
+} from './canvas-service.js'
 import { CANVAS_RPC_CHANNEL, registerCanvasRpc } from './canvas-rpc.js'
 import { Config } from './config.js'
 import {
@@ -106,6 +110,9 @@ export type {
 } from './design-tree.js'
 export { CANVAS_SERVICE, HermodCanvasService, canvasFailure, dispatchCanvas } from './canvas-service.js'
 export type {
+  CandidateServiceLike,
+  CanvasCandidate,
+  CanvasCandidateOutcome,
   CanvasGateOutcome,
   CanvasListItem,
   CanvasMeshOutcome,
@@ -122,8 +129,28 @@ export type {
   CanvasServiceFailure,
   CanvasServiceOptions,
   CanvasServiceResult,
+  SelectionCandidateInput,
 } from './canvas-service.js'
 export { CANVAS_RPC_CHANNEL, registerCanvasRpc } from './canvas-rpc.js'
+export {
+  SELECTION_SOURCES,
+  SELECTION_TYPES,
+  isDesignAlternate,
+  isDesignSelection,
+  isKnownSelectionType,
+  selectionFromCandidate,
+  selectionTypeCompatible,
+  selectionTypeLineage,
+  selectionTypeSpec,
+} from './selection.js'
+export type {
+  DesignAlternate,
+  DesignSelection,
+  SelectionEvidence,
+  SelectionOffer,
+  SelectionSource,
+  SelectionTypeSpec,
+} from './selection.js'
 
 export {
   DEFAULT_STAGE_REQUIREMENTS,
@@ -335,6 +362,21 @@ export function apply(ctx: Context, config: Config): void {
         input.signal ?? noSignal,
       )
     },
+    runCandidates: async (input) => {
+      const service = ctx.get(KNOWLEDGE_SERVICE) as Partial<CandidateServiceLike> | undefined
+      if (service === undefined || typeof service.searchCandidates !== 'function') {
+        throw new Error('hermodKnowledge.searchCandidates is not available (Mimir missing).')
+      }
+      return await service.searchCandidates(
+        {
+          ...(input.selectionType === undefined ? {} : { selectionType: input.selectionType }),
+          ...(input.text === undefined ? {} : { text: input.text }),
+          ...(input.mpn === undefined ? {} : { mpn: input.mpn }),
+          ...(input.limit === undefined ? {} : { limit: input.limit }),
+        },
+        input.bom,
+      )
+    },
   })
   ctx.provide(CANVAS_SERVICE, canvasService)
   ctx.inject(['connection', 'webServer'], (scope) => {
@@ -356,3 +398,13 @@ export function apply(ctx: Context, config: Config): void {
     Object.keys(config.stageRequirements).join(','),
   )
 }
+
+export { aggregateBom, bomCompleteness } from './bom.js'
+export type {
+  BomAggregate,
+  BomCompleteness,
+  BomCostTotal,
+  BomIssue,
+  BomMissingSelection,
+  BomRow,
+} from './bom.js'
