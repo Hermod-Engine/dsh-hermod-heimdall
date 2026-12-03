@@ -74,6 +74,23 @@ describe('CanvasStore persistence', () => {
     expect(snapshot.revision).toBeGreaterThan(0)
   })
 
+  it('keeps one previous generation in a .bak file', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'heimdall-persist-'))
+    const path = join(dir, 'canvases.json')
+    const store = makeStore(path)
+    store.open({ canvasId: 'cv_test', stage: 'sourcing' })
+    store.setContract('cv_test', { powerBudget: { peakCurrentA: 2 } })
+
+    const backup = JSON.parse(readFileSync(`${path}.bak`, 'utf8')) as {
+      canvases: { contract: Record<string, unknown>; revision: number }[]
+    }
+    expect(backup.canvases[0]?.contract).toEqual({})
+    expect(backup.canvases[0]?.revision).toBe(store.get('cv_test').revision - 1)
+    expect(JSON.parse(readFileSync(path, 'utf8')).canvases[0].contract).toEqual({
+      powerBudget: { peakCurrentA: 2 },
+    })
+  })
+
   it('keeps the store usable after reopening and persisting new mutations', () => {
     const dir = mkdtempSync(join(tmpdir(), 'heimdall-persist-'))
     const path = join(dir, 'canvases.json')

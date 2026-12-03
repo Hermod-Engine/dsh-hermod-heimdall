@@ -6,10 +6,12 @@
  * design logic; downstream work belongs to Thor and Magni.
  */
 
+import { join } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-client-connection'
 import './events.js'
 import { CanvasStore } from './canvas.js'
+import { MetricsRecorder, readJsonlTail } from './metrics.js'
 import {
   CANVAS_SERVICE,
   HermodCanvasService,
@@ -113,6 +115,7 @@ export type {
   CandidateServiceLike,
   CanvasCandidate,
   CanvasCandidateOutcome,
+  CanvasDiagnosticsOutcome,
   CanvasDrawingOutcome,
   CanvasDrawingPreview,
   CanvasDrawingRunner,
@@ -245,6 +248,11 @@ export function apply(ctx: Context, config: Config): void {
     store = new CanvasStore({ warn })
   }
   logger.info('canvas store path=%s', store.path ?? 'memory-only')
+  const metrics =
+    config.metricsPath.trim() === ''
+      ? undefined
+      : new MetricsRecorder(config.metricsPath, { warn })
+  logger.info('local metrics path=%s', metrics?.path ?? 'disabled')
   const noSignal = new AbortController().signal
   const runEvidence = async (
     rule: StageEvidenceRule,
@@ -319,7 +327,16 @@ export function apply(ctx: Context, config: Config): void {
     store,
     config,
     runEvidence,
-    onCanvasEvent: (event) => ctx.emit('hermod/canvas-event', event),
+    onCanvasEvent: (event) => {
+      metrics?.record('canvas.event', {
+        action: event.action,
+        canvasId: event.canvas.id,
+        revision: event.canvas.revision,
+        state: event.canvas.state,
+        stage: event.canvas.stage,
+      })
+      ctx.emit('hermod/canvas-event', event)
+    },
     recommend: async (request) => {
       const knowledge = ctx.get(KNOWLEDGE_SERVICE) as Partial<KnowledgeService> | undefined
       if (typeof knowledge?.recommend !== 'function') return undefined
@@ -332,8 +349,15 @@ export function apply(ctx: Context, config: Config): void {
     moduleImpactRules: config.moduleImpactRules,
     stageRequirements: config.stageRequirements,
     stageEvidence: config.stageEvidence,
-    runGate: async (input) =>
-      await runStageGate(
+    diagnostics: () => ({
+      metrics: metrics?.readTail(200) ?? [],
+      kvasirTraces: readJsonlTail(
+        join(process.env.DSH_HOME ?? '.hermod', 'kvasir-traces.jsonl'),
+        200,
+      ),
+    }),
+    runGate: async (input) => {
+      const result = await runStageGate(
         {
           stage: input.stage,
           canvasId: input.canvasId,
@@ -341,7 +365,17 @@ export function apply(ctx: Context, config: Config): void {
           ...(input.signal === undefined ? {} : { signal: input.signal }),
         },
         deps,
-      ),
+      )
+      metrics?.record('gate.run', {
+        stage: input.stage,
+        canvasId: input.canvasId ?? null,
+        passed: result.passed,
+        blocking: result.blocking?.kind ?? null,
+        decisionNodes: result.decisionNodes.length,
+        executorChecks: result.executorChecks.length,
+      })
+      return result
+    },
     runMesh: async (input) => {
       const service = ctx.get(MECHANICAL_SERVICE) as Partial<MechanicalServiceLike> | undefined
       if (service === undefined || typeof service.exportMesh !== 'function') {
@@ -465,6 +499,17 @@ export type {
   BomMissingSelection,
   BomRow,
 } from './bom.js'
+
+export { buildDiagnostics, DIAGNOSTICS_FORMAT } from './diagnostics.js'
+export type {
+  DiagnosticsBundle,
+  DiagnosticsCanvasSummary,
+  DiagnosticsInput,
+  DiagnosticsOutcome,
+} from './diagnostics.js'
+
+export { MetricsRecorder, readJsonlTail } from './metrics.js'
+export type { MetricRecord, MetricsRecorderOptions } from './metrics.js'
 
 export {
   buildWorkspaceProjection,

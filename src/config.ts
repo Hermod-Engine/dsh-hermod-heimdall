@@ -63,6 +63,11 @@ const DEFAULT_CANVAS_PATH = join(
   'hermod-canvases.json',
 )
 
+const DEFAULT_METRICS_PATH = join(
+  process.env.DSH_HOME ?? '.hermod',
+  'hermod-metrics.jsonl',
+)
+
 export interface Config {
   /** Required contract fields per design stage. Keys are stage names. */
   stageRequirements: Record<string, string[]>
@@ -76,6 +81,8 @@ export interface Config {
   recommendations: boolean
   /** JSON file backing the canvas store across DSH restarts. */
   canvasPath: string
+  /** Local-only JSONL metrics file; an empty string disables recording. */
+  metricsPath: string
   /** Executor checks Heimdall runs before a stage may advance. */
   stageEvidence: Record<string, StageEvidenceRule[]>
 }
@@ -116,6 +123,7 @@ export const Config: Schema<Config> = Schema.object({
   ),
   recommendations: Schema.boolean().default(true),
   canvasPath: Schema.string().default(DEFAULT_CANVAS_PATH),
+  metricsPath: Schema.string().default(DEFAULT_METRICS_PATH),
   stageEvidence: Schema.dict(Schema.array(StageEvidenceRuleSchema)).default(
     structuredClone(DEFAULT_STAGE_EVIDENCE),
   ),

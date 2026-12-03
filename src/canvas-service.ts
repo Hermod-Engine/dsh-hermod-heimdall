@@ -29,6 +29,10 @@ import {
   buildWorkspaceProjection,
   type WorkspaceProjection,
 } from './workspace.js'
+import {
+  buildDiagnostics,
+  type DiagnosticsOutcome,
+} from './diagnostics.js'
 import type { StageEvidenceRule } from './executors.js'
 import {
   DRAWING_ARTIFACT_LABELS,
@@ -136,6 +140,9 @@ export interface CanvasGateOutcome {
   canvas: CanvasSnapshot
   report: CanvasGateReport
 }
+
+/** Downloadable local diagnostic bundle for one canvas. */
+export type CanvasDiagnosticsOutcome = DiagnosticsOutcome
 
 /** One component inside a merged assembly mesh. */
 export interface CanvasMeshPart {
@@ -678,6 +685,8 @@ export interface CanvasService {
   get(canvasId: string): CanvasSnapshot
   /** Read-only engineering workspace projection for the graph UI. */
   workspace(canvasId: string): WorkspaceProjection
+  /** Build a local-only diagnostic bundle; never mutates the canvas. */
+  diagnostics(canvasId: string): CanvasDiagnosticsOutcome
   open(input: CanvasOpenInput): CanvasSnapshot
   /** Generate or replace the engineering suggestion tree from the proposal. */
   proposeTree(
@@ -887,6 +896,8 @@ export interface CanvasServiceOptions {
   stageRequirements?: Record<string, string[]>
   /** Stage evidence rules used to derive field stages in the workspace. */
   stageEvidence?: Record<string, StageEvidenceRule[]>
+  /** Local telemetry and trace tails attached to diagnostic bundles. */
+  diagnostics?: () => Record<string, JsonValue>
 }
 
 export class HermodCanvasService implements CanvasService {
@@ -900,6 +911,7 @@ export class HermodCanvasService implements CanvasService {
   readonly #runCandidates: CanvasCandidateRunner | undefined
   readonly #stageRequirements: Record<string, string[]> | undefined
   readonly #stageEvidence: Record<string, StageEvidenceRule[]> | undefined
+  readonly #diagnostics: (() => Record<string, JsonValue>) | undefined
 
   constructor(store: CanvasStore, options: CanvasServiceOptions = {}) {
     this.#store = store
@@ -912,6 +924,7 @@ export class HermodCanvasService implements CanvasService {
     this.#runCandidates = options.runCandidates
     this.#stageRequirements = options.stageRequirements
     this.#stageEvidence = options.stageEvidence
+    this.#diagnostics = options.diagnostics
   }
 
   #updateTree(
@@ -1072,6 +1085,17 @@ export class HermodCanvasService implements CanvasService {
         ? {}
         : { stageRequirements: this.#stageRequirements }),
       ...(this.#stageEvidence === undefined ? {} : { stageEvidence: this.#stageEvidence }),
+    })
+  }
+
+  diagnostics(canvasId: string): CanvasDiagnosticsOutcome {
+    const canvas = this.#store.get(canvasId)
+    return buildDiagnostics({
+      canvas,
+      workspace: this.workspace(canvasId),
+      canvases: this.list(),
+      ...(this.#store.path === undefined ? {} : { storePath: this.#store.path }),
+      ...(this.#diagnostics === undefined ? {} : { extras: this.#diagnostics() }),
     })
   }
 
@@ -2006,6 +2030,11 @@ export async function dispatchCanvas(
         return {
           ok: true,
           value: service.workspace(readString(input, 'canvasId')) as unknown as JsonValue,
+        }
+      case 'diagnostics':
+        return {
+          ok: true,
+          value: service.diagnostics(readString(input, 'canvasId')) as unknown as JsonValue,
         }
       case 'open': {
         const stage = readString(input, 'stage')

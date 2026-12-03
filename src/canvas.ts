@@ -8,7 +8,14 @@
  */
 
 import { randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  writeFileSync,
+} from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { DESIGN_STAGES, type DesignStage } from './stages.js'
 import { designTreeErrors, type DesignTree } from './design-tree.js'
@@ -448,6 +455,17 @@ export class CanvasStore {
         )}\n`,
         'utf8',
       )
+      if (existsSync(this.#path)) {
+        try {
+          copyFileSync(this.#path, `${this.#path}.bak`)
+        } catch (error) {
+          this.#warn?.(
+            `Failed to refresh canvas backup ${this.#path}.bak: ${
+              error instanceof Error ? error.message : String(error)
+            }`,
+          )
+        }
+      }
       renameSync(tmp, this.#path)
     } catch (error) {
       this.#warn?.(

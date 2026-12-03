@@ -2,7 +2,7 @@
 
 Hermod 的编排与门禁插件：维护设计阶段状态机、校验阶段契约、生成 CCS 决策节点，并维护画布状态。它不包含任何电子或机械设计逻辑。
 
-## 当前状态（Milestone 16：工程图工作区与图纸生成）
+## 当前状态（Milestone 17：冷启动诊断与本地可观测性）
 
 - DSH/Cordis 插件骨架：`name = 'hermod-heimdall'`，`inject = ['tools']`
 - 5 个工具：`hermod_advance_stage`、`hermod_get_canvas`、`hermod_resolve_decision`、`hermod_resolve_canvas`、`hermod_revise_proposal`
@@ -14,6 +14,9 @@ Hermod 的编排与门禁插件：维护设计阶段状态机、校验阶段契�
 - 发布 `hermod/canvas-event` 供 Kvasir 留痕；`DecisionResolution` 可供 Mimir 后续推荐
 - `CanvasStore` 默认原子持久化到 `$DSH_HOME/hermod-canvases.json`（无 `DSH_HOME` 时 `.hermod/hermod-canvases.json`），DSH 重启后画布、契约、决策解答、风险热点与历史均可恢复
 - 持久化文件损坏时插件启动日志报错并**禁用本次会话的持久化**，不会覆盖未知数据；单个非法画布条目会被跳过并告警，合法条目照常加载
+- 画布备份：每次成功持久化前把上一版快照复制到 `hermod-canvases.json.bak`，主文件损坏时可人工检查恢复（DSH 不会自动覆盖）
+- 本地指标：`MetricsRecorder` 把 `gate.run` 与 `canvas.event` 追加到 `$DSH_HOME/hermod-metrics.jsonl`（默认 5 MB，轮转为 `.1`）；只在本机，不上传
+- 诊断包：`canvas.diagnostics` 本地组装画布快照、工程图投影、画布列表、运行时信息、最近 200 条指标与 Kvasir 留痕，返回 `{filename,bundle}` 供画布下载；纯读，不改 revision
 - 执行器证据门禁：`electrical` 阶段由 Heimdall 真实调用 Thor 的 ERC/DRC，`mechanical` 阶段真实调用 Magni 的 STEP 几何检查；失败阻断推进并自动生成 `Critical` 热点
 - 执行器服务按 key 解析：`hermodElectrical`（Thor）与 `hermodMechanical`（Magni），Heimdall 不 import 下游源码，只校验统一证据信封
 - 设计树（Design Tree）：`CanvasSnapshot.tree` 以「树形功能卡 + 类型化依赖边」组织工程建议，17 张卡/10 条连接的确定性模板从提案契约生成；结构校验覆盖唯一根、父子环、重复 ID 与端口引用
@@ -84,7 +87,7 @@ Heimdall 通过 `ctx.provide('hermodCanvas', ...)` 暴露 `HermodCanvasService`�
 
 - 鉴权复用 `ctx.connection.admit()`：浏览器必须持有登录 token 交换出的 Cookie，未认证请求在进入画布逻辑前返回 401/403。
 - 协议是 DSH 的 JSON-RPC 信封：`{type:'client-request', rpcId, method, payload}` → `{type:'server-response', rpcId, result}`。
-- 端点（客户端 Method 前缀 `canvas.`）：`list`、`get`、`open`、`tree.propose`、`tree.move`、`tree.connect`、`tree.disconnect`、`tree.card.status`、`tree.card.selection-type`、`selection.types`、`selection.candidates`、`selection.bind`、`selection.alternate`、`selection.alternate.remove`、`selection.lock`、`selection.constraints`、`bom.aggregate`、`bom.completeness`、`debug.cases`、`debug.report`、`debug.confirm`、`debug.resolve`、`debug.upgrades`、`debug.apply-upgrades`、`revise`、`answer`、`assign`、`remove`、`hotspot`、`impact`、`gate`、`mesh`、`schematic`、`workspace`、`drawings.generate`、`drawings.preview`、`firmware.check`。
+- 端点（客户端 Method 前缀 `canvas.`）：`list`、`get`、`diagnostics`、`open`、`tree.propose`、`tree.move`、`tree.connect`、`tree.disconnect`、`tree.card.status`、`tree.card.selection-type`、`selection.types`、`selection.candidates`、`selection.bind`、`selection.alternate`、`selection.alternate.remove`、`selection.lock`、`selection.constraints`、`bom.aggregate`、`bom.completeness`、`debug.cases`、`debug.report`、`debug.confirm`、`debug.resolve`、`debug.upgrades`、`debug.apply-upgrades`、`revise`、`answer`、`assign`、`remove`、`hotspot`、`impact`、`gate`、`mesh`、`schematic`、`workspace`、`drawings.generate`、`drawings.preview`、`firmware.check`。
 - `list` 每项附带确定性 `title`（契约 `requirement.name` → 设计树根卡标题 → 画布 ID），供画布切换器显示；`get` 返回持久化的 `history` 生命周期时间线。
 - `tree.propose({canvasId,proposal?,expectedRevision?})` 生成或重建设计树并返回带 `tree` 的最新快照；结构性错误返回 `CANVAS_TREE_INVALID`。
 - `tree.move({canvasId,cardId,parentId,index?})`、`tree.connect({canvasId,from,to,kind,fromPort?,toPort?,label?})`、`tree.disconnect({canvasId,edgeId})`、`tree.card.status({canvasId,cardId,status})`、`tree.card.selection-type(...)` 都支持 `expectedRevision`，写回后 `revision + 1` 并打回 `Draft`。
@@ -100,6 +103,7 @@ Heimdall 通过 `ctx.provide('hermodCanvas', ...)` 暴露 `HermodCanvasService`�
 - `schematic({canvasId,schematicPath?})` 从契约 `schematicPath`（或显式参数）调用 Thor 的 `exportSchematic`，读取生成的 SVG 并返回 `{svg,svgPath,svgBytes,components,nets,componentCount,netCount,wireCount,wires,pins,truncated,geometryTruncated,libraryVersion}`；SVG 上限 2 MB，Thor 缺失、导出失败或文件不可读返回 `CANVAS_SCHEMATIC_UNAVAILABLE`。`wires` 是已分配网络的导线线段，`pins` 是符号引脚坐标、UUID 与该引脚所在网络；画布按网表 `nodes[].ref` 匹配 `<desc>` 参考位号，按 `wires` 坐标匹配 SVG 导线路径，并用 `pins[].uuid` / `ref+pin` 对齐 ERC/DRC item 做引脚级标记。ERC/DRC 证据的 `details.violations[].refs/nets/items` 让证据卡「定位原理图」直接高亮违规元件、网络与具体引脚。
 - 机械门禁的 geometry 证据在契约提供 `parts` 时按装配体逐件检查（`parts` 可替代 `stepPath` 满足必填要求），Magni 的 `interferenceRegions` 随门禁报告持久化，画布用红色框标注。电气门禁的 DRC 报告保留违规 `items[].pos`，画布将其渲染为红点。
 - `workspace({canvasId})` 返回只读工程图投影（四层节点/类型化边/下一动作），用于画布「工程图」视图；不调用 `open`/`gate`，读前后 revision 与 Kvasir 留痕不变。
+- `diagnostics({canvasId})` 返回 `{filename,bundle}`：包含格式版本、生成时间、隐私提示、运行时（Node/平台/DSH_HOME/store path）、当前画布快照、工程图投影、画布列表，以及本地指标与 `$DSH_HOME/kvasir-traces.jsonl` 最近 200 条；不写 revision、不发事件、不访问网络。
 - `drawings.generate({canvasId,artifact,expectedRevision?})` 生成 `schematic|pcb|bom|step|mechanical-drawing` 之一，成功返回 `{artifact,tool,libraryVersion,path,bytes?,format?,at,canvas}`；`drawings.preview({canvasId,artifact})` 只读返回 `{svg,path,bytes}`，仅 `schematic|pcb|mechanical-drawing` 有内联预览。
 - `impact({kind})` 是只读预览：返回拖放该模块类型将触发的 Thor/Magni 检查（`known=false` 表示暂无静态规则）。
 - 所有写端点都支持 `expectedRevision`；`open` 可为旧画布初始化 `graph`。
@@ -154,6 +158,7 @@ Heimdall 在生成决策节点后，通过 `ctx.get('hermodKnowledge')` 调用 M
 | 字段 | 默认值 | 说明 |
 |---|---|---|
 | `canvasPath` | `$DSH_HOME/hermod-canvases.json`（无则 `.hermod/hermod-canvases.json`） | 画布持久化文件 |
+| `metricsPath` | `$DSH_HOME/hermod-metrics.jsonl` | 本地指标 JSONL；设为空字符串禁用 |
 
 真实 DSH 两阶段验证：进程 A 创建画布、解答 `powerBudget`、推进到 `Proposed` 后退出；进程 B 仅凭 `canvasPath` 启动即读到同一画布（revision 4、契约与决策解答完整）。
 
@@ -189,7 +194,10 @@ Heimdall 在生成决策节点后，通过 `ctx.get('hermodKnowledge')` 调用 M
 ```ts
 interface HermodCanvasEvent {
   at: string
-  action: 'advance' | 'decision-resolved' | 'accepted' | 'rejected'
+  action:
+    | 'advance' | 'decision-resolved' | 'accepted' | 'rejected' | 'opened'
+    | 'revised' | 'module-assigned' | 'module-removed' | 'hotspot-marked'
+    | 'debug-reported' | 'debug-confirmed'
   summary: string
   canvas: CanvasSnapshot
 }

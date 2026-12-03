@@ -21,6 +21,7 @@ function makeConfig(overrides: Partial<Config> = {}): Config {
     moduleImpactRules: structuredClone(DEFAULT_MODULE_IMPACT_RULES),
     recommendations: true,
     canvasPath: join(mkdtempSync(join(tmpdir(), 'heimdall-advance-')), 'canvases.json'),
+    metricsPath: '',
     stageEvidence: {},
     ...overrides,
   }
