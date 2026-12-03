@@ -207,6 +207,8 @@ export interface CanvasSchematicPin {
   y: number
   netCode: string
   netName: string
+  /** KiCad pin UUID; ERC violations echo it for pin-level localization. */
+  uuid?: string
 }
 
 /** Schematic SVG plus parsed netlist data for the canvas viewer. */
@@ -285,7 +287,8 @@ function isSchematicPin(value: unknown): value is CanvasSchematicPin {
     typeof value.x === 'number' &&
     typeof value.y === 'number' &&
     typeof value.netCode === 'string' &&
-    typeof value.netName === 'string'
+    typeof value.netName === 'string' &&
+    (value.uuid === undefined || typeof value.uuid === 'string')
   )
 }
 
