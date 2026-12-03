@@ -189,6 +189,26 @@ export interface CanvasSchematicComponent {
   footprint?: string
 }
 
+/** One schematic wire segment assigned to a net. */
+export interface CanvasSchematicWire {
+  code: string
+  name: string
+  x1: number
+  y1: number
+  x2: number
+  y2: number
+}
+
+/** One symbol pin placed on the schematic with its resolved net. */
+export interface CanvasSchematicPin {
+  ref: string
+  pin: string
+  x: number
+  y: number
+  netCode: string
+  netName: string
+}
+
 /** Schematic SVG plus parsed netlist data for the canvas viewer. */
 export interface CanvasSchematicOutcome {
   schematicPath: string
@@ -201,6 +221,10 @@ export interface CanvasSchematicOutcome {
   truncated: boolean
   components: CanvasSchematicComponent[]
   nets: CanvasSchematicNet[]
+  wireCount: number
+  geometryTruncated: boolean
+  wires: CanvasSchematicWire[]
+  pins: CanvasSchematicPin[]
 }
 
 /** Schematic callback wired by Heimdall's plugin entry to Thor. */
@@ -238,6 +262,30 @@ function isSchematicComponent(value: unknown): value is CanvasSchematicComponent
     typeof value.ref === 'string' &&
     (value.value === undefined || typeof value.value === 'string') &&
     (value.footprint === undefined || typeof value.footprint === 'string')
+  )
+}
+
+function isSchematicWire(value: unknown): value is CanvasSchematicWire {
+  return (
+    isObject(value) &&
+    typeof value.code === 'string' &&
+    typeof value.name === 'string' &&
+    typeof value.x1 === 'number' &&
+    typeof value.y1 === 'number' &&
+    typeof value.x2 === 'number' &&
+    typeof value.y2 === 'number'
+  )
+}
+
+function isSchematicPin(value: unknown): value is CanvasSchematicPin {
+  return (
+    isObject(value) &&
+    typeof value.ref === 'string' &&
+    typeof value.pin === 'string' &&
+    typeof value.x === 'number' &&
+    typeof value.y === 'number' &&
+    typeof value.netCode === 'string' &&
+    typeof value.netName === 'string'
   )
 }
 
@@ -287,6 +335,8 @@ function toSchematicOutcome(
     ? details.components.filter(isSchematicComponent)
     : []
   const nets = Array.isArray(details.nets) ? details.nets.filter(isSchematicNet) : []
+  const wires = Array.isArray(details.wires) ? details.wires.filter(isSchematicWire) : []
+  const pins = Array.isArray(details.pins) ? details.pins.filter(isSchematicPin) : []
   return {
     schematicPath,
     svgPath: details.svgPath,
@@ -299,6 +349,10 @@ function toSchematicOutcome(
     truncated: details.truncated === true,
     components,
     nets,
+    wireCount: typeof details.wireCount === 'number' ? details.wireCount : wires.length,
+    geometryTruncated: details.geometryTruncated === true,
+    wires,
+    pins,
   }
 }
 

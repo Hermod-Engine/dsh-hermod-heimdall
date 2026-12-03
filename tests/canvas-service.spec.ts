@@ -336,6 +336,14 @@ describe('HermodCanvasService', () => {
             componentCount: 1,
             netCount: 1,
             truncated: false,
+            wireCount: 1,
+            geometryTruncated: false,
+            wires: [
+              { code: '1', name: 'GND', x1: 100, y1: 96.19, x2: 110, y2: 96.19 },
+            ],
+            pins: [
+              { ref: 'R1', pin: '2', x: 100, y: 96.19, netCode: '1', netName: 'GND' },
+            ],
             components: [{ ref: 'R1', value: '10k', footprint: 'R_0603' }],
             nets: [
               {
@@ -357,6 +365,9 @@ describe('HermodCanvasService', () => {
     expect(outcome.nets[0]?.nodes[0]?.ref).toBe('R1')
     expect(outcome.netCount).toBe(1)
     expect(outcome.svgBytes).toBeGreaterThan(0)
+    expect(outcome.wireCount).toBe(1)
+    expect(outcome.wires[0]?.name).toBe('GND')
+    expect(outcome.pins[0]?.ref).toBe('R1')
 
     const dispatched = await dispatchCanvas(service, 'schematic', { canvasId: canvas.id })
     expect(dispatched.ok).toBe(true)

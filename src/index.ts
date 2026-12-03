@@ -85,6 +85,8 @@ export type {
   CanvasSchematicNet,
   CanvasSchematicNode,
   CanvasSchematicOutcome,
+  CanvasSchematicPin,
+  CanvasSchematicWire,
   CanvasSchematicRunner,
   CanvasService,
   CanvasServiceFailure,
