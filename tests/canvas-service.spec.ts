@@ -709,3 +709,123 @@ describe('selection candidates and binding', () => {
     )
   })
 })
+
+describe('debug sessions', () => {
+  it('localizes a symptom, confirms suggestions and emits debug-confirmed once', () => {
+    const store = makeStore()
+    const canvas = store.open({ stage: 'debug' })
+    store.setContract(canvas.id, {
+      requirement: { name: '调试测试', power: 'USB-C 供电，电池可拆' },
+    })
+    const events: string[] = []
+    const service = new HermodCanvasService(store, {
+      onEvent: (event) => events.push(event.action),
+    })
+    service.proposeTree(canvas.id)
+
+    const reported = service.reportDebug(canvas.id, {
+      symptom: 'USB 供电不稳，插上电池后掉压',
+    })
+    expect(reported.case.status).toBe('open')
+    expect(reported.case.candidateCardIds.length).toBeGreaterThan(0)
+    expect(reported.case.suggestions.length).toBeGreaterThan(0)
+    expect(events).toContain('debug-reported')
+
+    let current = reported.snapshot
+    for (const suggestion of reported.case.suggestions) {
+      const result = service.confirmDebugSuggestion(
+        canvas.id,
+        reported.case.id,
+        suggestion.id,
+        `实测证据 ${suggestion.id}`,
+        true,
+        current.revision,
+      )
+      current = result.snapshot
+    }
+    const confirmed = current.debugCases?.find((entry) => entry.id === reported.case.id)
+    expect(confirmed?.status).toBe('confirmed')
+    expect(confirmed?.resolution).toBe('passed')
+    expect(events.filter((action) => action === 'debug-confirmed')).toHaveLength(1)
+
+    expect(() =>
+      service.confirmDebugSuggestion(
+        canvas.id,
+        reported.case.id,
+        reported.case.suggestions[0]!.id,
+        '',
+        true,
+      ),
+    ).toThrowError(CanvasError)
+  })
+
+  it('dispatches debug report and explicit resolution', async () => {
+    const store = makeStore()
+    const canvas = store.open({ stage: 'debug' })
+    store.setContract(canvas.id, { requirement: { name: '调试端点' } })
+    const service = new HermodCanvasService(store)
+    const withTree = service.proposeTree(canvas.id)
+
+    const reported = await dispatchCanvas(service, 'debug.report', {
+      canvasId: canvas.id,
+      symptom: '显示不亮',
+      expectedRevision: withTree.revision,
+    })
+    expect(reported.ok).toBe(true)
+    if (!reported.ok) return
+    const result = reported.value as { case: { id: string }; snapshot: { revision: number } }
+
+    const resolved = await dispatchCanvas(service, 'debug.resolve', {
+      canvasId: canvas.id,
+      caseId: result.case.id,
+      resolution: 'passed',
+      evidence: '重新插接 FPC 后显示正常',
+      expectedRevision: result.snapshot.revision,
+    })
+    expect(resolved.ok).toBe(true)
+    if (!resolved.ok) return
+    const resolvedValue = resolved.value as {
+      case: { status: string; resolution: string }
+    }
+    expect(resolvedValue.case).toMatchObject({ status: 'confirmed', resolution: 'passed' })
+
+    const cases = await dispatchCanvas(service, 'debug.cases', { canvasId: canvas.id })
+    expect(cases.ok).toBe(true)
+
+    const upgrades = await dispatchCanvas(service, 'debug.upgrades', {
+      canvasId: canvas.id,
+      caseId: result.case.id,
+    })
+    expect(upgrades.ok).toBe(true)
+    if (!upgrades.ok) return
+    const listed = upgrades.value as { id: string; cardId: string }[]
+    expect(listed.length).toBeGreaterThan(0)
+
+    const applied = await dispatchCanvas(service, 'debug.apply-upgrades', {
+      canvasId: canvas.id,
+      caseId: result.case.id,
+      upgradeIds: [listed[0]!.id],
+    })
+    expect(applied.ok).toBe(true)
+    if (!applied.ok) return
+    const appliedValue = applied.value as {
+      snapshot: { state: string; decisionNodes: { field: string; title: string }[] }
+      decisionNodes: { field: string }[]
+    }
+    expect(appliedValue.snapshot.state).toBe('Draft')
+    expect(appliedValue.decisionNodes[0]?.field).toBe(`upgrade.${listed[0]!.cardId}`)
+    expect(appliedValue.snapshot.decisionNodes.some((node) =>
+      node.title.startsWith('升级提案：'),
+    )).toBe(true)
+
+    const conflict = await dispatchCanvas(service, 'debug.apply-upgrades', {
+      canvasId: canvas.id,
+      caseId: result.case.id,
+      upgradeIds: [listed[0]!.id],
+      expectedRevision: 1,
+    })
+    expect(conflict.ok).toBe(false)
+    if (conflict.ok) return
+    expect(conflict.error.code).toBe('CANVAS_REVISION_CONFLICT')
+  })
+})

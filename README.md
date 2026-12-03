@@ -19,6 +19,8 @@ Hermod 的编排与门禁插件：维护设计阶段状态机、校验阶段契�
 - 设计树（Design Tree）：`CanvasSnapshot.tree` 以「树形功能卡 + 类型化依赖边」组织工程建议，17 张卡/10 条连接的确定性模板从提案契约生成；结构校验覆盖唯一根、父子环、重复 ID 与端口引用
 - 设计树编辑：`tree.move`（改父级/排序，禁止根移动与移入后代）、`tree.connect`/`tree.disconnect`（端口类型/方向校验）、`tree.card.status`（Proposed ↔ Accepted/Rejected）；`cardReadiness` 按父卡片与入边状态计算就绪/阻塞原因
 - 选型与 BOM（P2）：卡片带 `selectionType`（支持 `sense.temperature.i2c` 等多级类型）、一个主选型 `selection` 与最多 8 个替代料 `alternates`；`selection.candidates` 合并 Mimir 候选池与契约 BOM，`selection.bind` / `selection.alternate` 校验类型兼容性；`bom.aggregate` 按 MPN+厂商去重汇总数量/报价/风险，`bom.completeness` 对缺选型与库存/MOQ/交期给出门禁结果
+- 升级提案窗口（P4）：调试会话通过后，`createUpgradeProposals` 按候选功能卡生成确定性升级提案（供电余量、采样精度、接口保护、装配间隙、自检日志等，ID 由 case+card 固定）；`debug.upgrades` 只读列出，`debug.apply-upgrades` 把选中的提案转换为 `upgrade.<cardId>` CCS 决策节点（apply/defer），写回后打回 `Draft`
+- 实机调试（P3）：`CanvasSnapshot.debugCases` 持久化调试会话；`debug.report` 把自由文本症状确定性定位到最多 5 张候选功能卡并为每卡生成建议；`debug.confirm` 通过建议时必须提供证据，全部通过才把会话置为 `confirmed`；`debug.resolve` 支持工程师整体确认。会话首次确认时发布 `debug-confirmed` 事件，供 Kvasir 静默写入 B 级留痕
 
 ## 与 DSH 平台的契约
 
@@ -80,10 +82,12 @@ Heimdall 通过 `ctx.provide('hermodCanvas', ...)` 暴露 `HermodCanvasService`�
 
 - 鉴权复用 `ctx.connection.admit()`：浏览器必须持有登录 token 交换出的 Cookie，未认证请求在进入画布逻辑前返回 401/403。
 - 协议是 DSH 的 JSON-RPC 信封：`{type:'client-request', rpcId, method, payload}` → `{type:'server-response', rpcId, result}`。
-- 端点（客户端 Method 前缀 `canvas.`）：`list`、`get`、`open`、`tree.propose`、`tree.move`、`tree.connect`、`tree.disconnect`、`tree.card.status`、`tree.card.selection-type`、`selection.types`、`selection.candidates`、`selection.bind`、`selection.alternate`、`selection.alternate.remove`、`bom.aggregate`、`bom.completeness`、`revise`、`answer`、`assign`、`remove`、`hotspot`、`impact`、`gate`、`mesh`、`schematic`。
+- 端点（客户端 Method 前缀 `canvas.`）：`list`、`get`、`open`、`tree.propose`、`tree.move`、`tree.connect`、`tree.disconnect`、`tree.card.status`、`tree.card.selection-type`、`selection.types`、`selection.candidates`、`selection.bind`、`selection.alternate`、`selection.alternate.remove`、`bom.aggregate`、`bom.completeness`、`debug.cases`、`debug.report`、`debug.confirm`、`debug.resolve`、`debug.upgrades`、`debug.apply-upgrades`、`revise`、`answer`、`assign`、`remove`、`hotspot`、`impact`、`gate`、`mesh`、`schematic`。
 - `tree.propose({canvasId,proposal?,expectedRevision?})` 生成或重建设计树并返回带 `tree` 的最新快照；结构性错误返回 `CANVAS_TREE_INVALID`。
 - `tree.move({canvasId,cardId,parentId,index?})`、`tree.connect({canvasId,from,to,kind,fromPort?,toPort?,label?})`、`tree.disconnect({canvasId,edgeId})`、`tree.card.status({canvasId,cardId,status})`、`tree.card.selection-type(...)` 都支持 `expectedRevision`，写回后 `revision + 1` 并打回 `Draft`。
 - `selection.candidates({canvasId,cardId?,selectionType?,text?,mpn?,limit?})` 从卡片 `selectionType` 取类型，合并契约 `bom`/`sourcingBom` 调用 Mimir；`selection.bind` 绑定主选型（重置替代料），`selection.alternate` 添加替代料（最多 8 个），类型不兼容返回 `CANVAS_SELECTION_INVALID`。Mimir 缺失返回 `CANVAS_SELECTION_UNAVAILABLE`。
+- `debug.upgrades({canvasId,caseId})` 返回已通过调试会话的升级提案；`debug.apply-upgrades({canvasId,caseId,upgradeIds,expectedRevision?})` 生成升级决策节点并返回 `{snapshot,proposals,decisionNodes}`，未通过的会话或过期提案 ID 返回 `CANVAS_INVALID_INPUT`。
+- `debug.report({canvasId,symptom,cardIds?,expectedRevision?})` 本地定位症状并返回 `{snapshot,case}`；`debug.confirm({canvasId,caseId,suggestionId,evidence,passed})` 记录单条建议（通过必须带证据），`debug.resolve({canvasId,caseId,resolution,evidence})` 记录整体结论；`debug.cases` 只读列出会话。写操作都支持 `expectedRevision` 并打回 `Draft`。
 - `bom.aggregate({canvasId})` 汇总主选型与契约 BOM（MPN+厂商去重、数量求和、报价合并、库存/MOQ/交期风险）；`bom.completeness({canvasId})` 对缺少主选型返回 `SELECTION_MISSING` error，对 procurement 风险返回 warning。
 - `gate({canvasId,stage,contract?})` 与 `hermod_advance_stage` 共用 `runStageGate`：执行契约门禁与 Thor/Magni 证据检查，把最新报告写入 `canvas.gateReports`（每阶段保留一条），并返回 `{result,canvas,report}`。
 - `mesh({canvasId,stepPath?,parts?,tolerance?,maxTriangles?})` 从契约 `stepPath` 或 `parts` 读取 STEP，调用 Magni 的 `exportMesh` 细分真实 BRep 几何，返回扁平顶点/索引/包围盒与逐部件偏移；Magni 缺失或网格导出失败返回 `CANVAS_MESH_UNAVAILABLE`。

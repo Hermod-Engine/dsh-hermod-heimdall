@@ -16,6 +16,8 @@ import {
   type CanvasGraph,
   type CanvasModule,
   type CanvasSnapshot,
+  type ClarificationDraft,
+  type DecisionNode,
   type JsonValue,
   type RiskHotspot,
   type RiskHotspotTarget,
@@ -49,6 +51,14 @@ import {
   type BomAggregate,
   type BomCompleteness,
 } from './bom.js'
+import {
+  confirmSuggestion,
+  createDebugCase,
+  createUpgradeProposals,
+  resolveCase,
+  type DebugCase,
+  type UpgradeProposal,
+} from './debug.js'
 import {
   connectCards,
   createDesignTree,
@@ -712,6 +722,36 @@ export interface CanvasService {
   bom(canvasId: string): BomAggregate
   /** Deterministic procurement completeness gate over the BOM rollup. */
   bomCompleteness(canvasId: string): BomCompleteness
+  debugCases(canvasId: string): DebugCase[]
+  reportDebug(
+    canvasId: string,
+    input: { symptom: string; cardIds?: string[] },
+    expectedRevision?: number,
+  ): { snapshot: CanvasSnapshot; case: DebugCase }
+  confirmDebugSuggestion(
+    canvasId: string,
+    caseId: string,
+    suggestionId: string,
+    evidence: string,
+    passed: boolean,
+    expectedRevision?: number,
+  ): { snapshot: CanvasSnapshot; case: DebugCase }
+  resolveDebugCase(
+    canvasId: string,
+    caseId: string,
+    resolution: 'passed' | 'failed',
+    evidence: string,
+    expectedRevision?: number,
+  ): { snapshot: CanvasSnapshot; case: DebugCase }
+  /** Repeated proposal window: deterministic upgrades after a passed case. */
+  debugUpgrades(canvasId: string, caseId: string): UpgradeProposal[]
+  /** Turn accepted upgrades into CCS decision nodes for the next revision. */
+  applyDebugUpgrades(
+    canvasId: string,
+    caseId: string,
+    upgradeIds: readonly string[],
+    expectedRevision?: number,
+  ): { snapshot: CanvasSnapshot; proposals: UpgradeProposal[]; decisionNodes: DecisionNode[] }
   markHotspot(
     canvasId: string,
     input: { level: RiskLevel; reason: string; target: RiskHotspotTarget },
@@ -1284,6 +1324,196 @@ export class HermodCanvasService implements CanvasService {
     return bomCompleteness(this.bom(canvasId))
   }
 
+  debugCases(canvasId: string): DebugCase[] {
+    return this.#store.get(canvasId).debugCases ?? []
+  }
+
+  reportDebug(
+    canvasId: string,
+    input: { symptom: string; cardIds?: string[] },
+    expectedRevision?: number,
+  ): { snapshot: CanvasSnapshot; case: DebugCase } {
+    const canvas = this.#store.get(canvasId)
+    if (canvas.tree === undefined) {
+      throw new CanvasError('CANVAS_TREE_INVALID', `Canvas ${canvasId} has no design tree.`)
+    }
+    let debugCase: DebugCase
+    try {
+      debugCase = createDebugCase(canvas.tree, input.symptom, {
+        ...(input.cardIds === undefined ? {} : { cardIds: input.cardIds }),
+      })
+    } catch (error) {
+      throw new CanvasError(
+        'CANVAS_INVALID_INPUT',
+        error instanceof Error ? error.message : String(error),
+      )
+    }
+    const snapshot = this.#store.setDebugCases(
+      canvasId,
+      [...(canvas.debugCases ?? []), debugCase],
+      expectedRevision,
+    )
+    this.#emit(
+      'debug-reported',
+      `调试会话：${debugCase.symptom}（候选 ${debugCase.candidateCardIds.length} 张卡）`,
+      snapshot,
+    )
+    return { snapshot, case: debugCase }
+  }
+
+  #updateDebugCase(
+    canvasId: string,
+    caseId: string,
+    update: (entry: DebugCase) => DebugCase,
+    expectedRevision?: number,
+  ): { snapshot: CanvasSnapshot; previous: DebugCase; case: DebugCase } {
+    const canvas = this.#store.get(canvasId)
+    const cases = canvas.debugCases ?? []
+    const previous = cases.find((entry) => entry.id === caseId)
+    if (previous === undefined) {
+      throw new CanvasError('CANVAS_DEBUG_NOT_FOUND', `Canvas ${canvasId} has no debug case ${caseId}.`)
+    }
+    let updated: DebugCase
+    try {
+      updated = update(previous)
+    } catch (error) {
+      throw new CanvasError(
+        'CANVAS_INVALID_INPUT',
+        error instanceof Error ? error.message : String(error),
+      )
+    }
+    const next = cases.map((entry) => (entry.id === caseId ? updated : entry))
+    const snapshot = this.#store.setDebugCases(canvasId, next, expectedRevision)
+    return { snapshot, previous, case: updated }
+  }
+
+  confirmDebugSuggestion(
+    canvasId: string,
+    caseId: string,
+    suggestionId: string,
+    evidence: string,
+    passed: boolean,
+    expectedRevision?: number,
+  ): { snapshot: CanvasSnapshot; case: DebugCase } {
+    const { snapshot, previous, case: debugCase } = this.#updateDebugCase(
+      canvasId,
+      caseId,
+      (entry) => confirmSuggestion(entry, suggestionId, evidence, passed),
+      expectedRevision,
+    )
+    if (previous.status !== 'confirmed' && debugCase.status === 'confirmed') {
+      this.#emit('debug-confirmed', `调试通过：${debugCase.symptom}`, snapshot)
+    } else {
+      this.#emit('revised', `调试建议已更新：${debugCase.symptom}`, snapshot)
+    }
+    return { snapshot, case: debugCase }
+  }
+
+  resolveDebugCase(
+    canvasId: string,
+    caseId: string,
+    resolution: 'passed' | 'failed',
+    evidence: string,
+    expectedRevision?: number,
+  ): { snapshot: CanvasSnapshot; case: DebugCase } {
+    const { snapshot, previous, case: debugCase } = this.#updateDebugCase(
+      canvasId,
+      caseId,
+      (entry) => resolveCase(entry, resolution, evidence),
+      expectedRevision,
+    )
+    if (previous.status !== 'confirmed' && debugCase.status === 'confirmed') {
+      this.#emit('debug-confirmed', `调试通过：${debugCase.symptom}`, snapshot)
+    } else {
+      this.#emit('revised', `调试结果已更新：${debugCase.symptom}`, snapshot)
+    }
+    return { snapshot, case: debugCase }
+  }
+
+  debugUpgrades(canvasId: string, caseId: string): UpgradeProposal[] {
+    const canvas = this.#store.get(canvasId)
+    if (canvas.tree === undefined) {
+      throw new CanvasError('CANVAS_TREE_INVALID', `Canvas ${canvasId} has no design tree.`)
+    }
+    const entry = (canvas.debugCases ?? []).find((candidate) => candidate.id === caseId)
+    if (entry === undefined) {
+      throw new CanvasError('CANVAS_DEBUG_NOT_FOUND', `Canvas ${canvasId} has no debug case ${caseId}.`)
+    }
+    return createUpgradeProposals(canvas.tree, entry)
+  }
+
+  applyDebugUpgrades(
+    canvasId: string,
+    caseId: string,
+    upgradeIds: readonly string[],
+    expectedRevision?: number,
+  ): { snapshot: CanvasSnapshot; proposals: UpgradeProposal[]; decisionNodes: DecisionNode[] } {
+    const canvas = this.#store.get(canvasId)
+    if (expectedRevision !== undefined && canvas.revision !== expectedRevision) {
+      throw new CanvasError(
+        'CANVAS_REVISION_CONFLICT',
+        `Canvas ${canvasId} revision ${canvas.revision} does not match expected ${expectedRevision}.`,
+      )
+    }
+    if (canvas.tree === undefined) {
+      throw new CanvasError('CANVAS_TREE_INVALID', `Canvas ${canvasId} has no design tree.`)
+    }
+    const entry = (canvas.debugCases ?? []).find((candidate) => candidate.id === caseId)
+    if (entry === undefined) {
+      throw new CanvasError('CANVAS_DEBUG_NOT_FOUND', `Canvas ${canvasId} has no debug case ${caseId}.`)
+    }
+    if (entry.status !== 'confirmed' || entry.resolution !== 'passed') {
+      throw new CanvasError(
+        'CANVAS_INVALID_INPUT',
+        `Debug case ${caseId} must pass before proposing upgrades.`,
+      )
+    }
+    const wanted = new Set(upgradeIds)
+    const proposals = createUpgradeProposals(canvas.tree, entry).filter((entryProposal) =>
+      wanted.has(entryProposal.id),
+    )
+    if (proposals.length === 0 || proposals.length !== wanted.size) {
+      throw new CanvasError(
+        'CANVAS_INVALID_INPUT',
+        'upgradeIds must reference upgrade proposals of this confirmed debug case.',
+      )
+    }
+    const drafts: ClarificationDraft[] = proposals.map((entryProposal) => ({
+      field: `upgrade.${entryProposal.cardId}`,
+      title: `升级提案：${entryProposal.title}`,
+      evidence: `${entryProposal.rationale}（来源：调试会话 ${entry.id}）`,
+      options: [
+        {
+          id: 'apply',
+          label: '纳入本轮升级',
+          description: entryProposal.action,
+          cost: 'medium',
+          risk: 'low',
+          downstream: entryProposal.downstream.map((preview) => ({ ...preview })),
+        },
+        {
+          id: 'defer',
+          label: '暂缓',
+          description: '保留现有设计，记录为后续迭代候选。',
+          cost: 'low',
+          risk: 'medium',
+          downstream: [],
+        },
+      ],
+    }))
+    const result = this.#store.recordClarifications(canvasId, drafts)
+    this.#emit(
+      'revised',
+      `调试通过后生成 ${result.decisionNodes.length} 个升级提案决策节点。`,
+      result.snapshot,
+    )
+    return {
+      snapshot: result.snapshot,
+      proposals,
+      decisionNodes: result.decisionNodes,
+    }
+  }
+
   markHotspot(
     canvasId: string,
     input: { level: RiskLevel; reason: string; target: RiskHotspotTarget },
@@ -1376,6 +1606,71 @@ export async function dispatchCanvas(
           ...(isObject(input.graph) ? { graph: input.graph as unknown as CanvasGraph } : {}),
         })
         return { ok: true, value: canvas as unknown as JsonValue }
+      }
+      case 'debug.cases':
+        return {
+          ok: true,
+          value: service.debugCases(readString(input, 'canvasId')) as unknown as JsonValue,
+        }
+      case 'debug.report': {
+        const result = service.reportDebug(
+          readString(input, 'canvasId'),
+          {
+            symptom: readString(input, 'symptom'),
+            ...(Array.isArray(input.cardIds)
+              ? {
+                  cardIds: input.cardIds.filter(
+                    (entry): entry is string => typeof entry === 'string',
+                  ),
+                }
+              : {}),
+          },
+          readOptionalNumber(input, 'expectedRevision'),
+        )
+        return { ok: true, value: result as unknown as JsonValue }
+      }
+      case 'debug.confirm': {
+        const result = service.confirmDebugSuggestion(
+          readString(input, 'canvasId'),
+          readString(input, 'caseId'),
+          readString(input, 'suggestionId'),
+          readString(input, 'evidence'),
+          input.passed === true,
+          readOptionalNumber(input, 'expectedRevision'),
+        )
+        return { ok: true, value: result as unknown as JsonValue }
+      }
+      case 'debug.resolve': {
+        const result = service.resolveDebugCase(
+          readString(input, 'canvasId'),
+          readString(input, 'caseId'),
+          input.resolution === 'failed' ? 'failed' : 'passed',
+          typeof input.evidence === 'string' ? input.evidence : '',
+          readOptionalNumber(input, 'expectedRevision'),
+        )
+        return { ok: true, value: result as unknown as JsonValue }
+      }
+      case 'debug.upgrades':
+        return {
+          ok: true,
+          value: service.debugUpgrades(
+            readString(input, 'canvasId'),
+            readString(input, 'caseId'),
+          ) as unknown as JsonValue,
+        }
+      case 'debug.apply-upgrades': {
+        const upgradeIds = Array.isArray(input.upgradeIds)
+          ? input.upgradeIds.filter((entry): entry is string => typeof entry === 'string')
+          : []
+        return {
+          ok: true,
+          value: service.applyDebugUpgrades(
+            readString(input, 'canvasId'),
+            readString(input, 'caseId'),
+            upgradeIds,
+            readOptionalNumber(input, 'expectedRevision'),
+          ) as unknown as JsonValue,
+        }
       }
       case 'bom.aggregate':
         return { ok: true, value: service.bom(readString(input, 'canvasId')) as unknown as JsonValue }

@@ -12,6 +12,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from '
 import { dirname, resolve } from 'node:path'
 import { DESIGN_STAGES, type DesignStage } from './stages.js'
 import { designTreeErrors, type DesignTree } from './design-tree.js'
+import { isDebugCase, type DebugCase } from './debug.js'
 
 const STORE_VERSION = 'hermod-canvases@1'
 
@@ -153,6 +154,7 @@ export const CANVAS_HISTORY_REASONS = [
   'gate-run',
   'graph-updated',
   'tree-updated',
+  'debug-updated',
   'revised',
   'proposed',
   'accepted',
@@ -183,6 +185,8 @@ export interface CanvasSnapshot {
   gateReports: CanvasGateReport[]
   /** Engineering suggestion tree; absent until the proposal is decomposed. */
   tree?: DesignTree
+  /** Physical-world debug sessions, newest last. */
+  debugCases?: DebugCase[]
   history: CanvasHistoryEntry[]
   createdAt: string
   updatedAt: string
@@ -246,6 +250,7 @@ export type CanvasErrorCode =
   | 'CANVAS_TREE_INVALID'
   | 'CANVAS_SELECTION_UNAVAILABLE'
   | 'CANVAS_SELECTION_INVALID'
+  | 'CANVAS_DEBUG_NOT_FOUND'
   | 'CANVAS_INVALID_INPUT'
   | 'CANVAS_STORE_INVALID'
 
@@ -565,6 +570,27 @@ export class CanvasStore {
     canvas.revision += 1
     canvas.updatedAt = at
     canvas.history.push({ at, reason: 'tree-updated', from: canvas.state, to: canvas.state })
+    this.#persist()
+    return clone(canvas)
+  }
+
+  /** Replace the persisted debug sessions. */
+  setDebugCases(
+    canvasId: string,
+    cases: DebugCase[],
+    expectedRevision?: number,
+  ): CanvasSnapshot {
+    const canvas = this.#require(canvasId)
+    this.#checkRevision(canvas, expectedRevision)
+    if (!cases.every(isDebugCase)) {
+      throw new CanvasError('CANVAS_INVALID_INPUT', 'Invalid debug case payload.')
+    }
+    const at = this.#now()
+    this.#reopen(canvas, at)
+    canvas.debugCases = clone(cases)
+    canvas.revision += 1
+    canvas.updatedAt = at
+    canvas.history.push({ at, reason: 'debug-updated', from: canvas.state, to: canvas.state })
     this.#persist()
     return clone(canvas)
   }
@@ -1250,6 +1276,10 @@ function parseSnapshot(raw: unknown): CanvasSnapshot | undefined {
     raw.tree !== undefined && designTreeErrors(raw.tree).length === 0
       ? (raw.tree as DesignTree)
       : undefined
+  const debugCases =
+    Array.isArray(raw.debugCases) && raw.debugCases.every(isDebugCase)
+      ? (raw.debugCases as DebugCase[])
+      : undefined
   return {
     ...(raw as unknown as CanvasSnapshot),
     graph: isCanvasGraph(raw.graph) ? raw.graph : { slots: [], modules: [] },
@@ -1257,6 +1287,7 @@ function parseSnapshot(raw: unknown): CanvasSnapshot | undefined {
       ? (raw.gateReports as CanvasGateReport[])
       : [],
     ...(tree === undefined ? {} : { tree }),
+    ...(debugCases === undefined ? {} : { debugCases }),
   }
 }
 

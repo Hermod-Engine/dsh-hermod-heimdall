@@ -15,6 +15,10 @@ import {
   DESIGN_PORT_KINDS,
 } from './design-tree.js'
 import { SELECTION_SOURCES } from './selection.js'
+import {
+  DEBUG_CASE_STATUSES,
+  DEBUG_SUGGESTION_STATUSES,
+} from './debug.js'
 
 export const DECISION_NODE_SCHEMA = {
   type: 'object',
@@ -330,6 +334,45 @@ const DESIGN_EDGE_SCHEMA = {
   },
 } as const
 
+const DEBUG_SUGGESTION_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    id: { type: 'string', required: true },
+    cardId: { type: 'string', required: true },
+    title: { type: 'string', required: true },
+    detail: { type: 'string', required: true },
+    expected: { type: 'string', required: true },
+    status: { type: 'string', required: true, enum: DEBUG_SUGGESTION_STATUSES },
+    evidence: { type: 'string' },
+    confirmedAt: { type: 'string' },
+  },
+} as const
+
+const DEBUG_CASE_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    id: { type: 'string', required: true },
+    symptom: { type: 'string', required: true },
+    reportedAt: { type: 'string', required: true },
+    status: { type: 'string', required: true, enum: DEBUG_CASE_STATUSES },
+    candidateCardIds: {
+      type: 'array',
+      required: true,
+      items: { type: 'string' },
+    },
+    suggestions: {
+      type: 'array',
+      required: true,
+      items: DEBUG_SUGGESTION_SCHEMA,
+    },
+    resolution: { type: 'string', enum: ['passed', 'failed'] },
+    resolvedAt: { type: 'string' },
+    evidence: { type: 'array', required: true, items: { type: 'string' } },
+  },
+} as const
+
 export const DESIGN_TREE_SCHEMA = {
   type: 'object',
   additionalProperties: false,
@@ -380,6 +423,7 @@ export const CANVAS_SNAPSHOT_SCHEMA = {
       items: GATE_REPORT_SCHEMA,
     },
     tree: DESIGN_TREE_SCHEMA,
+    debugCases: { type: 'array', items: DEBUG_CASE_SCHEMA },
     history: {
       type: 'array',
       required: true,

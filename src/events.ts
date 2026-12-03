@@ -10,6 +10,8 @@ export type CanvasEventAction =
   | 'module-assigned'
   | 'module-removed'
   | 'hotspot-marked'
+  | 'debug-reported'
+  | 'debug-confirmed'
 
 /**
  * Durable-in-process notification consumed by Kvasir. The payload is plain
