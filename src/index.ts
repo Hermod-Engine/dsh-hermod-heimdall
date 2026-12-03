@@ -113,6 +113,9 @@ export type {
   CandidateServiceLike,
   CanvasCandidate,
   CanvasCandidateOutcome,
+  CanvasDrawingOutcome,
+  CanvasDrawingPreview,
+  CanvasDrawingRunner,
   CanvasGateOutcome,
   CanvasListItem,
   CanvasMeshOutcome,
@@ -327,6 +330,8 @@ export function apply(ctx: Context, config: Config): void {
   const canvasService = new HermodCanvasService(store, {
     onEvent: (event) => ctx.emit('hermod/canvas-event', event),
     moduleImpactRules: config.moduleImpactRules,
+    stageRequirements: config.stageRequirements,
+    stageEvidence: config.stageEvidence,
     runGate: async (input) =>
       await runStageGate(
         {
@@ -361,6 +366,58 @@ export function apply(ctx: Context, config: Config): void {
         { projectPath: input.schematicPath },
         input.signal ?? noSignal,
       )
+    },
+    runDrawing: async (input) => {
+      const signal = input.signal ?? noSignal
+      const { artifact, source } = input
+      if (artifact === 'mechanical-drawing') {
+        const service = ctx.get(MECHANICAL_SERVICE) as
+          | Partial<MechanicalServiceLike>
+          | undefined
+        if (service === undefined || typeof service.exportDrawing !== 'function') {
+          throw new Error('hermodMechanical.exportDrawing is not available (Magni missing).')
+        }
+        return await service.exportDrawing(
+          {
+            ...(source.stepPath === undefined ? {} : { stepPath: source.stepPath }),
+            ...(source.parts === undefined ? {} : { parts: source.parts }),
+          },
+          signal,
+        )
+      }
+
+      const service = ctx.get(ELECTRICAL_SERVICE) as
+        | Partial<ElectricalServiceLike>
+        | undefined
+      if (service === undefined) {
+        throw new Error('hermodElectrical service is not mounted (Thor missing).')
+      }
+      const projectPath = source.projectPath
+      if (projectPath === undefined) {
+        throw new Error(`Drawing source for ${artifact} is missing a project path.`)
+      }
+      if (artifact === 'schematic') {
+        if (typeof service.exportSchematic !== 'function') {
+          throw new Error('hermodElectrical.exportSchematic is not available (Thor missing).')
+        }
+        return await service.exportSchematic({ projectPath }, signal)
+      }
+      if (artifact === 'pcb') {
+        if (typeof service.exportPcb !== 'function') {
+          throw new Error('hermodElectrical.exportPcb is not available (Thor too old).')
+        }
+        return await service.exportPcb({ projectPath }, signal)
+      }
+      if (artifact === 'bom') {
+        if (typeof service.exportBom !== 'function') {
+          throw new Error('hermodElectrical.exportBom is not available (Thor too old).')
+        }
+        return await service.exportBom({ projectPath }, signal)
+      }
+      if (typeof service.exportStep !== 'function') {
+        throw new Error('hermodElectrical.exportStep is not available (Thor too old).')
+      }
+      return await service.exportStep({ projectPath }, signal)
     },
     runCandidates: async (input) => {
       const service = ctx.get(KNOWLEDGE_SERVICE) as Partial<CandidateServiceLike> | undefined
@@ -408,3 +465,44 @@ export type {
   BomMissingSelection,
   BomRow,
 } from './bom.js'
+
+export {
+  buildWorkspaceProjection,
+  WORKSPACE_ARTIFACTS,
+  WORKSPACE_ARTIFACT_LABELS,
+} from './workspace.js'
+export type {
+  WorkspaceAction,
+  WorkspaceActionCommand,
+  WorkspaceArtifactKind,
+  WorkspaceBadges,
+  WorkspaceBuildOptions,
+  WorkspaceEdge,
+  WorkspaceGateCheckRef,
+  WorkspaceLayer,
+  WorkspaceNode,
+  WorkspaceNodeKind,
+  WorkspaceProjection,
+} from './workspace.js'
+
+export {
+  DRAWING_ARTIFACTS,
+  DRAWING_ARTIFACT_EXECUTORS,
+  DRAWING_ARTIFACT_LABELS,
+  DRAWING_SVG_ARTIFACTS,
+  MAX_DRAWING_SVG_BYTES,
+  drawingContractPatch,
+  drawingFromContract,
+  drawingRecord,
+  drawingResultPath,
+  isDrawingArtifact,
+  normalizeDrawingResult,
+  resolveDrawingSource,
+} from './drawings.js'
+export type {
+  DrawingArtifact,
+  DrawingExecution,
+  DrawingRecord,
+  DrawingSource,
+  DrawingSourceResolution,
+} from './drawings.js'

@@ -142,6 +142,21 @@ export interface ElectricalServiceLike {
     request: { projectPath: string; outputDir?: string },
     signal: AbortSignal,
   ): Promise<unknown>
+  /** Optional: export a PCB layer SVG for the drawing workspace. */
+  exportPcb?(
+    request: { projectPath: string; outputPath?: string; layers?: string },
+    signal: AbortSignal,
+  ): Promise<unknown>
+  /** Optional: export a BOM CSV for the drawing workspace. */
+  exportBom?(
+    request: { projectPath: string; outputPath?: string },
+    signal: AbortSignal,
+  ): Promise<unknown>
+  /** Optional: export the board to STEP; Heimdall writes the path back. */
+  exportStep?(
+    request: { projectPath: string; outputPath?: string },
+    signal: AbortSignal,
+  ): Promise<unknown>
 }
 
 export interface MechanicalServiceLike {
@@ -158,6 +173,16 @@ export interface MechanicalServiceLike {
       parts?: { id: string; stepPath: string }[]
       tolerance?: number
       maxTriangles?: number
+    },
+    signal: AbortSignal,
+  ): Promise<unknown>
+  /** Optional: project a STEP model to a hidden-line SVG mechanical drawing. */
+  exportDrawing?(
+    request: {
+      stepPath?: string
+      parts?: { id: string; stepPath: string }[]
+      view?: 'iso' | 'front' | 'top' | 'side'
+      outputPath?: string
     },
     signal: AbortSignal,
   ): Promise<unknown>

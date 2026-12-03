@@ -136,7 +136,15 @@ describe('HermodCanvasService', () => {
 
     expect(marked.hotspot.level).toBe('Warning')
     expect(marked.snapshot.riskHotspots).toHaveLength(1)
-    expect(service.list()).toMatchObject([{ id: canvas.id, stage: 'sourcing' }])
+    expect(service.list()).toMatchObject([{ id: canvas.id, stage: 'sourcing', title: canvas.id }])
+
+    const named = service.open({
+      stage: 'proposal',
+      contract: { requirement: { name: '便携式环境监测器' } },
+    })
+    expect(service.list().find((entry) => entry.id === named.id)?.title).toBe(
+      '便携式环境监测器',
+    )
   })
 
   it('previews downstream executor checks for a module kind', async () => {

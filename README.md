@@ -2,7 +2,7 @@
 
 Hermod 的编排与门禁插件：维护设计阶段状态机、校验阶段契约、生成 CCS 决策节点，并维护画布状态。它不包含任何电子或机械设计逻辑。
 
-## 当前状态（Milestone 14-P2）
+## 当前状态（Milestone 16：工程图工作区与图纸生成）
 
 - DSH/Cordis 插件骨架：`name = 'hermod-heimdall'`，`inject = ['tools']`
 - 5 个工具：`hermod_advance_stage`、`hermod_get_canvas`、`hermod_resolve_decision`、`hermod_resolve_canvas`、`hermod_revise_proposal`
@@ -20,6 +20,8 @@ Hermod 的编排与门禁插件：维护设计阶段状态机、校验阶段契�
 - 设计树编辑：`tree.move`（改父级/排序，禁止根移动与移入后代）、`tree.connect`/`tree.disconnect`（端口类型/方向校验）、`tree.card.status`（Proposed ↔ Accepted/Rejected）；`cardReadiness` 按父卡片与入边状态计算就绪/阻塞原因
 - 选型与 BOM（P2）：卡片带 `selectionType`（支持 `sense.temperature.i2c` 等多级类型）、一个主选型 `selection` 与最多 8 个替代料 `alternates`；`selection.candidates` 合并 Mimir 候选池与契约 BOM，`selection.bind` / `selection.alternate` 校验类型兼容性；`bom.aggregate` 按 MPN+厂商去重汇总数量/报价/风险，`bom.completeness` 对缺选型与库存/MOQ/交期给出门禁结果
 - 升级提案窗口（P4）：调试会话通过后，`createUpgradeProposals` 按候选功能卡生成确定性升级提案（供电余量、采样精度、接口保护、装配间隙、自检日志等，ID 由 case+card 固定）；`debug.upgrades` 只读列出，`debug.apply-upgrades` 把选中的提案转换为 `upgrade.<cardId>` CCS 决策节点（apply/defer），写回后打回 `Draft`
+- 工程图读模型（M16-A）：`canvas.workspace` 从快照确定性投影 `product → domain → card → artifact` 四层图，卡片/产物带阶段数组、证据徽标、就绪度与稳定 ID 的 `nextActions`；纯读，不写 revision、不发事件。产物节点附带 `source{field,path}`（解析自 `schematicPath` / `boardPath` / `stepPath|parts`）与 `drawing`（`contract.drawings[artifact]` 记录）
+- 图纸生成工作流（M16-B）：`drawings.generate` 按产物解析源路径、调用 Thor `exportSchematic`/`exportPcb`/`exportBom`/`exportStep` 或 Magni `exportDrawing`，成功后写入 `contract.drawings[artifact]`（`step` 同时写回 `stepPath`），经 CAS 打回 `Draft` 并发出既有 `revised` 事件；`drawings.preview` 只读返回内联 SVG（上限 2 MB）。源缺失返回 `DRAWING_SOURCE_MISSING` 且不改 revision，执行器缺失返回 `DRAWING_EXECUTOR_UNAVAILABLE`，执行失败返回 `DRAWING_GENERATION_FAILED`
 - 实机调试（P3）：`CanvasSnapshot.debugCases` 持久化调试会话；`debug.report` 把自由文本症状确定性定位到最多 5 张候选功能卡并为每卡生成建议；`debug.confirm` 通过建议时必须提供证据，全部通过才把会话置为 `confirmed`；`debug.resolve` 支持工程师整体确认。会话首次确认时发布 `debug-confirmed` 事件，供 Kvasir 静默写入 B 级留痕
 
 ## 与 DSH 平台的契约
@@ -82,7 +84,8 @@ Heimdall 通过 `ctx.provide('hermodCanvas', ...)` 暴露 `HermodCanvasService`�
 
 - 鉴权复用 `ctx.connection.admit()`：浏览器必须持有登录 token 交换出的 Cookie，未认证请求在进入画布逻辑前返回 401/403。
 - 协议是 DSH 的 JSON-RPC 信封：`{type:'client-request', rpcId, method, payload}` → `{type:'server-response', rpcId, result}`。
-- 端点（客户端 Method 前缀 `canvas.`）：`list`、`get`、`open`、`tree.propose`、`tree.move`、`tree.connect`、`tree.disconnect`、`tree.card.status`、`tree.card.selection-type`、`selection.types`、`selection.candidates`、`selection.bind`、`selection.alternate`、`selection.alternate.remove`、`bom.aggregate`、`bom.completeness`、`debug.cases`、`debug.report`、`debug.confirm`、`debug.resolve`、`debug.upgrades`、`debug.apply-upgrades`、`revise`、`answer`、`assign`、`remove`、`hotspot`、`impact`、`gate`、`mesh`、`schematic`。
+- 端点（客户端 Method 前缀 `canvas.`）：`list`、`get`、`open`、`tree.propose`、`tree.move`、`tree.connect`、`tree.disconnect`、`tree.card.status`、`tree.card.selection-type`、`selection.types`、`selection.candidates`、`selection.bind`、`selection.alternate`、`selection.alternate.remove`、`bom.aggregate`、`bom.completeness`、`debug.cases`、`debug.report`、`debug.confirm`、`debug.resolve`、`debug.upgrades`、`debug.apply-upgrades`、`revise`、`answer`、`assign`、`remove`、`hotspot`、`impact`、`gate`、`mesh`、`schematic`、`workspace`、`drawings.generate`、`drawings.preview`。
+- `list` 每项附带确定性 `title`（契约 `requirement.name` → 设计树根卡标题 → 画布 ID），供画布切换器显示；`get` 返回持久化的 `history` 生命周期时间线。
 - `tree.propose({canvasId,proposal?,expectedRevision?})` 生成或重建设计树并返回带 `tree` 的最新快照；结构性错误返回 `CANVAS_TREE_INVALID`。
 - `tree.move({canvasId,cardId,parentId,index?})`、`tree.connect({canvasId,from,to,kind,fromPort?,toPort?,label?})`、`tree.disconnect({canvasId,edgeId})`、`tree.card.status({canvasId,cardId,status})`、`tree.card.selection-type(...)` 都支持 `expectedRevision`，写回后 `revision + 1` 并打回 `Draft`。
 - `selection.candidates({canvasId,cardId?,selectionType?,text?,mpn?,limit?})` 从卡片 `selectionType` 取类型，合并契约 `bom`/`sourcingBom` 调用 Mimir；`selection.bind` 绑定主选型（重置替代料），`selection.alternate` 添加替代料（最多 8 个），类型不兼容返回 `CANVAS_SELECTION_INVALID`。Mimir 缺失返回 `CANVAS_SELECTION_UNAVAILABLE`。
@@ -93,6 +96,8 @@ Heimdall 通过 `ctx.provide('hermodCanvas', ...)` 暴露 `HermodCanvasService`�
 - `mesh({canvasId,stepPath?,parts?,tolerance?,maxTriangles?})` 从契约 `stepPath` 或 `parts` 读取 STEP，调用 Magni 的 `exportMesh` 细分真实 BRep 几何，返回扁平顶点/索引/包围盒与逐部件偏移；Magni 缺失或网格导出失败返回 `CANVAS_MESH_UNAVAILABLE`。
 - `schematic({canvasId,schematicPath?})` 从契约 `schematicPath`（或显式参数）调用 Thor 的 `exportSchematic`，读取生成的 SVG 并返回 `{svg,svgPath,svgBytes,components,nets,componentCount,netCount,wireCount,wires,pins,truncated,geometryTruncated,libraryVersion}`；SVG 上限 2 MB，Thor 缺失、导出失败或文件不可读返回 `CANVAS_SCHEMATIC_UNAVAILABLE`。`wires` 是已分配网络的导线线段，`pins` 是符号引脚坐标、UUID 与该引脚所在网络；画布按网表 `nodes[].ref` 匹配 `<desc>` 参考位号，按 `wires` 坐标匹配 SVG 导线路径，并用 `pins[].uuid` / `ref+pin` 对齐 ERC/DRC item 做引脚级标记。ERC/DRC 证据的 `details.violations[].refs/nets/items` 让证据卡「定位原理图」直接高亮违规元件、网络与具体引脚。
 - 机械门禁的 geometry 证据在契约提供 `parts` 时按装配体逐件检查（`parts` 可替代 `stepPath` 满足必填要求），Magni 的 `interferenceRegions` 随门禁报告持久化，画布用红色框标注。电气门禁的 DRC 报告保留违规 `items[].pos`，画布将其渲染为红点。
+- `workspace({canvasId})` 返回只读工程图投影（四层节点/类型化边/下一动作），用于画布「工程图」视图；不调用 `open`/`gate`，读前后 revision 与 Kvasir 留痕不变。
+- `drawings.generate({canvasId,artifact,expectedRevision?})` 生成 `schematic|pcb|bom|step|mechanical-drawing` 之一，成功返回 `{artifact,tool,libraryVersion,path,bytes?,format?,at,canvas}`；`drawings.preview({canvasId,artifact})` 只读返回 `{svg,path,bytes}`，仅 `schematic|pcb|mechanical-drawing` 有内联预览。
 - `impact({kind})` 是只读预览：返回拖放该模块类型将触发的 Thor/Magni 检查（`known=false` 表示暂无静态规则）。
 - 所有写端点都支持 `expectedRevision`；`open` 可为旧画布初始化 `graph`。
 - 路由通过 `ctx.inject(['connection','webServer'], ...)` 惰性注册，无 Web 载体的 headless profile 不会挂载它。

@@ -25,6 +25,23 @@ import {
 } from './canvas.js'
 import { RISK_LEVELS } from './canvas.js'
 import type { AdvanceStageResult } from './advance-stage.js'
+import {
+  buildWorkspaceProjection,
+  type WorkspaceProjection,
+} from './workspace.js'
+import type { StageEvidenceRule } from './executors.js'
+import {
+  DRAWING_ARTIFACT_LABELS,
+  MAX_DRAWING_SVG_BYTES,
+  drawingContractPatch,
+  drawingFromContract,
+  drawingRecord,
+  isDrawingArtifact,
+  normalizeDrawingResult,
+  resolveDrawingSource,
+  type DrawingArtifact,
+  type DrawingSource,
+} from './drawings.js'
 import type { HermodCanvasEvent, CanvasEventAction } from './events.js'
 import {
   DEFAULT_MODULE_IMPACT_RULES,
@@ -73,8 +90,25 @@ import {
 /** Service key other plugins resolve with `ctx.get('hermodCanvas')`. */
 export const CANVAS_SERVICE = 'hermodCanvas'
 
+/** Deterministic label for canvas switching: requirement name, root card, else id. */
+function canvasTitle(canvas: CanvasSnapshot): string {
+  const requirement = canvas.contract['requirement']
+  if (requirement !== null && typeof requirement === 'object' && !Array.isArray(requirement)) {
+    const name = (requirement as Record<string, unknown>)['name']
+    if (typeof name === 'string' && name.trim() !== '') return name.trim()
+  }
+  const tree = canvas.tree
+  if (tree !== undefined) {
+    const root = tree.cards.find((card) => card.id === tree.rootId)
+    if (root !== undefined && root.title.trim() !== '') return root.title.trim()
+  }
+  return canvas.id
+}
+
 export interface CanvasListItem {
   id: string
+  /** Human-facing label derived from the requirement name or the root card. */
+  title: string
   stage: DesignStage
   state: CanvasSnapshot['state']
   revision: number
@@ -272,6 +306,33 @@ export type CanvasSchematicRunner = (input: {
   schematicPath: string
   signal?: AbortSignal
 }) => Promise<unknown>
+
+/** Drawing-generation callback wired by Heimdall's plugin entry to Thor/Magni. */
+export type CanvasDrawingRunner = (input: {
+  artifact: DrawingArtifact
+  source: DrawingSource
+  signal?: AbortSignal
+}) => Promise<unknown>
+
+/** Result of generating one drawing and writing it back to the contract. */
+export interface CanvasDrawingOutcome {
+  artifact: DrawingArtifact
+  tool: string
+  libraryVersion: string
+  path: string
+  bytes?: number
+  format?: string
+  at: string
+  canvas: CanvasSnapshot
+}
+
+/** Read-only inline SVG preview of one generated drawing. */
+export interface CanvasDrawingPreview {
+  artifact: DrawingArtifact
+  path: string
+  svg: string
+  bytes: number
+}
 
 /** One candidate component card returned by Mimir. */
 export interface CanvasCandidate {
@@ -598,6 +659,8 @@ function toGateReport(stage: DesignStage, result: AdvanceStageResult): CanvasGat
 export interface CanvasService {
   list(): CanvasListItem[]
   get(canvasId: string): CanvasSnapshot
+  /** Read-only engineering workspace projection for the graph UI. */
+  workspace(canvasId: string): WorkspaceProjection
   open(input: CanvasOpenInput): CanvasSnapshot
   /** Generate or replace the engineering suggestion tree from the proposal. */
   proposeTree(
@@ -676,6 +739,19 @@ export interface CanvasService {
     canvasId: string,
     input?: { schematicPath?: string; signal?: AbortSignal },
   ): Promise<CanvasSchematicOutcome>
+  /** Generate one drawing, persist it in `contract.drawings`, and reopen Draft. */
+  generateDrawing(
+    canvasId: string,
+    artifact: DrawingArtifact,
+    expectedRevision?: number,
+    signal?: AbortSignal,
+  ): Promise<CanvasDrawingOutcome>
+  /** Read one generated SVG back without mutating the canvas. */
+  previewDrawing(
+    canvasId: string,
+    artifact: DrawingArtifact,
+    signal?: AbortSignal,
+  ): Promise<CanvasDrawingPreview>
   /** Built-in selection type registry, including multi-level types. */
   selectionTypes(): SelectionTypeSpec[]
   /** Search Mimir's LCSC-first pool, merged with the contract's locked BOM. */
@@ -770,8 +846,14 @@ export interface CanvasServiceOptions {
   runMesh?: CanvasMeshRunner
   /** Schematic runner; absent when Thor does not expose exportSchematic. */
   runSchematic?: CanvasSchematicRunner
+  /** Drawing runner; absent in contexts without Thor/Magni wiring. */
+  runDrawing?: CanvasDrawingRunner
   /** Candidate runner; absent when Mimir is not mounted. */
   runCandidates?: CanvasCandidateRunner
+  /** Stage requirements used by the workspace next-action projection. */
+  stageRequirements?: Record<string, string[]>
+  /** Stage evidence rules used to derive field stages in the workspace. */
+  stageEvidence?: Record<string, StageEvidenceRule[]>
 }
 
 export class HermodCanvasService implements CanvasService {
@@ -781,7 +863,10 @@ export class HermodCanvasService implements CanvasService {
   readonly #runGate: CanvasGateRunner | undefined
   readonly #runMesh: CanvasMeshRunner | undefined
   readonly #runSchematic: CanvasSchematicRunner | undefined
+  readonly #runDrawing: CanvasDrawingRunner | undefined
   readonly #runCandidates: CanvasCandidateRunner | undefined
+  readonly #stageRequirements: Record<string, string[]> | undefined
+  readonly #stageEvidence: Record<string, StageEvidenceRule[]> | undefined
 
   constructor(store: CanvasStore, options: CanvasServiceOptions = {}) {
     this.#store = store
@@ -790,7 +875,10 @@ export class HermodCanvasService implements CanvasService {
     this.#runGate = options.runGate
     this.#runMesh = options.runMesh
     this.#runSchematic = options.runSchematic
+    this.#runDrawing = options.runDrawing
     this.#runCandidates = options.runCandidates
+    this.#stageRequirements = options.stageRequirements
+    this.#stageEvidence = options.stageEvidence
   }
 
   #updateTree(
@@ -931,6 +1019,7 @@ export class HermodCanvasService implements CanvasService {
       .map((id) => this.#store.get(id))
       .map((canvas) => ({
         id: canvas.id,
+        title: canvasTitle(canvas),
         stage: canvas.stage,
         state: canvas.state,
         revision: canvas.revision,
@@ -941,6 +1030,16 @@ export class HermodCanvasService implements CanvasService {
 
   get(canvasId: string): CanvasSnapshot {
     return this.#store.get(canvasId)
+  }
+
+  workspace(canvasId: string): WorkspaceProjection {
+    const snapshot = this.#store.get(canvasId)
+    return buildWorkspaceProjection(snapshot, {
+      ...(this.#stageRequirements === undefined
+        ? {}
+        : { stageRequirements: this.#stageRequirements }),
+      ...(this.#stageEvidence === undefined ? {} : { stageEvidence: this.#stageEvidence }),
+    })
   }
 
   open(input: CanvasOpenInput): CanvasSnapshot {
@@ -1118,6 +1217,139 @@ export class HermodCanvasService implements CanvasService {
       ...(input.signal === undefined ? {} : { signal: input.signal }),
     })
     return toSchematicOutcome(schematicPath, raw)
+  }
+
+  async generateDrawing(
+    canvasId: string,
+    artifact: DrawingArtifact,
+    expectedRevision?: number,
+    signal?: AbortSignal,
+  ): Promise<CanvasDrawingOutcome> {
+    const canvas = this.#store.get(canvasId)
+    const resolution = resolveDrawingSource(canvas.contract, artifact)
+    if (!resolution.ok) {
+      throw new CanvasError('DRAWING_SOURCE_MISSING', resolution.message)
+    }
+    if (this.#runDrawing === undefined) {
+      throw new CanvasError(
+        'DRAWING_EXECUTOR_UNAVAILABLE',
+        'No drawing executor is wired; install Thor for electrical drawings and Magni for mechanical drawings.',
+      )
+    }
+
+    let raw: unknown
+    try {
+      raw = await this.#runDrawing({
+        artifact,
+        source: resolution.source,
+        ...(signal === undefined ? {} : { signal }),
+      })
+    } catch (error) {
+      if (signal?.aborted === true) signal.throwIfAborted()
+      throw new CanvasError(
+        'DRAWING_EXECUTOR_UNAVAILABLE',
+        error instanceof Error ? error.message : String(error),
+      )
+    }
+
+    let execution: ReturnType<typeof normalizeDrawingResult>
+    try {
+      execution = normalizeDrawingResult(raw)
+    } catch (error) {
+      throw new CanvasError(
+        'DRAWING_GENERATION_FAILED',
+        error instanceof Error ? error.message : String(error),
+      )
+    }
+    if (!execution.passed) {
+      const codes = execution.errors
+        .map((entry) => entry.code)
+        .filter((code) => code.length > 0)
+      throw new CanvasError(
+        'DRAWING_GENERATION_FAILED',
+        `${execution.tool} failed to generate the ${DRAWING_ARTIFACT_LABELS[artifact]} (${artifact})${codes.length > 0 ? `: ${codes.join(', ')}` : ''}.`,
+      )
+    }
+
+    let record: ReturnType<typeof drawingRecord>
+    try {
+      record = drawingRecord(artifact, execution, new Date().toISOString())
+    } catch (error) {
+      throw new CanvasError(
+        'DRAWING_GENERATION_FAILED',
+        error instanceof Error ? error.message : String(error),
+      )
+    }
+
+    const result = this.#store.revise(
+      canvasId,
+      drawingContractPatch(artifact, record),
+      expectedRevision,
+    )
+    this.#emit(
+      'revised',
+      `Generated ${DRAWING_ARTIFACT_LABELS[artifact]} (${artifact}) with ${execution.tool}.`,
+      result.snapshot,
+    )
+    return {
+      artifact,
+      tool: execution.tool,
+      libraryVersion: execution.libraryVersion,
+      path: record.path,
+      ...(record.bytes === undefined ? {} : { bytes: record.bytes }),
+      ...(record.format === undefined ? {} : { format: record.format }),
+      at: record.at,
+      canvas: result.snapshot,
+    }
+  }
+
+  async previewDrawing(
+    canvasId: string,
+    artifact: DrawingArtifact,
+    signal?: AbortSignal,
+  ): Promise<CanvasDrawingPreview> {
+    if (artifact === 'schematic') {
+      const outcome = await this.schematic(canvasId, {
+        ...(signal === undefined ? {} : { signal }),
+      })
+      return {
+        artifact,
+        path: outcome.svgPath,
+        svg: outcome.svg,
+        bytes: outcome.svgBytes,
+      }
+    }
+    if (artifact !== 'pcb' && artifact !== 'mechanical-drawing') {
+      throw new CanvasError(
+        'DRAWING_PREVIEW_UNAVAILABLE',
+        `${DRAWING_ARTIFACT_LABELS[artifact]} (${artifact}) has no inline SVG preview; use the BOM or geometry view.`,
+      )
+    }
+    const canvas = this.#store.get(canvasId)
+    const record = drawingFromContract(canvas.contract, artifact)
+    if (record === undefined) {
+      throw new CanvasError(
+        'DRAWING_PREVIEW_UNAVAILABLE',
+        `No generated ${artifact} drawing on ${canvasId}; run drawings.generate first.`,
+      )
+    }
+    let svg: string
+    try {
+      svg = readFileSync(record.path, 'utf8')
+    } catch (error) {
+      throw new CanvasError(
+        'DRAWING_PREVIEW_UNAVAILABLE',
+        `Drawing file could not be read: ${error instanceof Error ? error.message : String(error)}`,
+      )
+    }
+    const bytes = Buffer.byteLength(svg, 'utf8')
+    if (bytes > MAX_DRAWING_SVG_BYTES) {
+      throw new CanvasError(
+        'DRAWING_PREVIEW_UNAVAILABLE',
+        `Drawing SVG is ${bytes} bytes; the canvas limit is ${MAX_DRAWING_SVG_BYTES}.`,
+      )
+    }
+    return { artifact, path: record.path, svg, bytes }
   }
 
   selectionTypes(): SelectionTypeSpec[] {
@@ -1592,6 +1824,11 @@ export async function dispatchCanvas(
         return { ok: true, value: service.list() }
       case 'get':
         return { ok: true, value: service.get(readString(input, 'canvasId')) }
+      case 'workspace':
+        return {
+          ok: true,
+          value: service.workspace(readString(input, 'canvasId')) as unknown as JsonValue,
+        }
       case 'open': {
         const stage = readString(input, 'stage')
         if (!isDesignStage(stage)) {
@@ -1888,6 +2125,26 @@ export async function dispatchCanvas(
             ? { schematicPath: input.schematicPath }
             : {}),
         })
+        return { ok: true, value: value as unknown as JsonValue }
+      }
+      case 'drawings.generate': {
+        const artifact = readString(input, 'artifact')
+        if (!isDrawingArtifact(artifact)) {
+          throw new CanvasError('CANVAS_INVALID_INPUT', `Unknown drawing artifact: ${artifact}.`)
+        }
+        const value = await service.generateDrawing(
+          readString(input, 'canvasId'),
+          artifact,
+          readOptionalNumber(input, 'expectedRevision'),
+        )
+        return { ok: true, value: value as unknown as JsonValue }
+      }
+      case 'drawings.preview': {
+        const artifact = readString(input, 'artifact')
+        if (!isDrawingArtifact(artifact)) {
+          throw new CanvasError('CANVAS_INVALID_INPUT', `Unknown drawing artifact: ${artifact}.`)
+        }
+        const value = await service.previewDrawing(readString(input, 'canvasId'), artifact)
         return { ok: true, value: value as unknown as JsonValue }
       }
       case 'hotspot': {
