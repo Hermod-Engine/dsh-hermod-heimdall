@@ -9,6 +9,7 @@
  */
 
 import type { DesignCardKind, DesignCardPort } from './design-tree.js'
+import type { JsonValue } from './canvas.js'
 
 export const SELECTION_SOURCES = [
   'mimir',
@@ -51,7 +52,28 @@ export interface DesignSelection {
   rationale?: string
   offers: SelectionOffer[]
   evidence: SelectionEvidence[]
+  /** Candidate attribute snapshot captured at bind time for constraint checks. */
+  attributes?: Record<string, JsonValue>
+  /** Candidate port snapshot captured at bind time. */
+  ports?: DesignCardPort[]
   boundAt: string
+}
+
+/** One generic, engineer-authored hard constraint on a candidate attribute. */
+export interface SelectionConstraint {
+  attribute: string
+  min?: number
+  max?: number
+  equals?: string | number | boolean
+  /** Case-insensitive substring match for string attributes (e.g. interfaces). */
+  includes?: string
+}
+
+export interface CandidateEligibility {
+  eligible: boolean
+  missingAttributes: string[]
+  missingPorts: string[]
+  unmetConstraints: { attribute: string; reason: string }[]
 }
 
 /** An alternate part kept beside the primary selection. */
@@ -257,6 +279,28 @@ function isOffer(value: unknown): value is SelectionOffer {
   )
 }
 
+function isPortShape(value: unknown): value is DesignCardPort {
+  if (!isRecord(value)) return false
+  return (
+    typeof value.id === 'string' &&
+    value.id.trim() !== '' &&
+    (value.kind === 'power' || value.kind === 'data' || value.kind === 'mechanical') &&
+    (value.direction === 'in' || value.direction === 'out' || value.direction === 'bidir') &&
+    (value.label === undefined || typeof value.label === 'string')
+  )
+}
+
+function isAttributeRecord(value: unknown): value is Record<string, JsonValue> {
+  if (!isRecord(value)) return false
+  return Object.values(value).every(
+    (entry) =>
+      entry === null ||
+      typeof entry === 'string' ||
+      typeof entry === 'number' ||
+      typeof entry === 'boolean',
+  )
+}
+
 function isEvidence(value: unknown): value is SelectionEvidence {
   if (!isRecord(value)) return false
   return (
@@ -289,6 +333,9 @@ export function isDesignSelection(value: unknown): value is DesignSelection {
     value.offers.every(isOffer) &&
     Array.isArray(value.evidence) &&
     value.evidence.every(isEvidence) &&
+    (value.attributes === undefined || isAttributeRecord(value.attributes)) &&
+    (value.ports === undefined ||
+      (Array.isArray(value.ports) && value.ports.every(isPortShape))) &&
     typeof value.boundAt === 'string'
   )
 }
@@ -307,6 +354,124 @@ export function isDesignAlternate(value: unknown): value is DesignAlternate {
   )
 }
 
+function attributeValuePresent(value: JsonValue | undefined): boolean {
+  return (
+    value !== undefined &&
+    value !== null &&
+    !(typeof value === 'string' && value.trim() === '')
+  )
+}
+
+/** Parse engineer-authored constraints from a card contract value. */
+export function readSelectionConstraints(value: unknown): SelectionConstraint[] {
+  if (!Array.isArray(value)) return []
+  const constraints: SelectionConstraint[] = []
+  for (const entry of value) {
+    if (!isRecord(entry) || typeof entry.attribute !== 'string') continue
+    const attribute = entry.attribute.trim()
+    if (attribute === '') continue
+    const constraint: SelectionConstraint = { attribute }
+    if (typeof entry.min === 'number' && Number.isFinite(entry.min)) constraint.min = entry.min
+    if (typeof entry.max === 'number' && Number.isFinite(entry.max)) constraint.max = entry.max
+    if (
+      typeof entry.equals === 'string' ||
+      typeof entry.equals === 'number' ||
+      typeof entry.equals === 'boolean'
+    ) {
+      constraint.equals = entry.equals
+    }
+    if (typeof entry.includes === 'string' && entry.includes.trim() !== '') {
+      constraint.includes = entry.includes.trim()
+    }
+    if (
+      constraint.min === undefined &&
+      constraint.max === undefined &&
+      constraint.equals === undefined &&
+      constraint.includes === undefined
+    ) {
+      continue
+    }
+    constraints.push(constraint)
+  }
+  return constraints
+}
+
+/**
+ * Deterministic hard-constraint evaluation for one candidate: the selection
+ * type's required attributes and ports, plus the card's authored constraints.
+ */
+export function evaluateSelectionEligibility(
+  spec: SelectionTypeSpec | undefined,
+  attributes: Record<string, JsonValue>,
+  ports: readonly DesignCardPort[],
+  constraints: readonly SelectionConstraint[],
+): CandidateEligibility {
+  const missingAttributes =
+    spec === undefined
+      ? []
+      : spec.requiredAttributes.filter((attribute) => !attributeValuePresent(attributes[attribute]))
+  const missingPorts =
+    spec === undefined
+      ? []
+      : spec.ports
+          .filter((port) => !ports.some((entry) => entry.id === port.id))
+          .map((port) => port.id)
+  const unmetConstraints: { attribute: string; reason: string }[] = []
+  for (const constraint of constraints) {
+    const value = attributes[constraint.attribute]
+    if (value === undefined || value === null) {
+      unmetConstraints.push({ attribute: constraint.attribute, reason: '缺少属性值' })
+      continue
+    }
+    if (constraint.min !== undefined || constraint.max !== undefined) {
+      if (typeof value !== 'number') {
+        unmetConstraints.push({ attribute: constraint.attribute, reason: '不是数值' })
+        continue
+      }
+      if (constraint.min !== undefined && value < constraint.min) {
+        unmetConstraints.push({
+          attribute: constraint.attribute,
+          reason: `低于最小值 ${constraint.min}`,
+        })
+      }
+      if (constraint.max !== undefined && value > constraint.max) {
+        unmetConstraints.push({
+          attribute: constraint.attribute,
+          reason: `高于最大值 ${constraint.max}`,
+        })
+      }
+    }
+    if (
+      constraint.equals !== undefined &&
+      String(value).toLowerCase() !== String(constraint.equals).toLowerCase()
+    ) {
+      unmetConstraints.push({
+        attribute: constraint.attribute,
+        reason: `不等于 ${String(constraint.equals)}`,
+      })
+    }
+    if (
+      constraint.includes !== undefined &&
+      (typeof value !== 'string' ||
+        !value.toLowerCase().includes(constraint.includes.toLowerCase()))
+    ) {
+      unmetConstraints.push({
+        attribute: constraint.attribute,
+        reason: `不包含「${constraint.includes}」`,
+      })
+    }
+  }
+  return {
+    eligible:
+      missingAttributes.length === 0 &&
+      missingPorts.length === 0 &&
+      unmetConstraints.length === 0,
+    missingAttributes,
+    missingPorts,
+    unmetConstraints,
+  }
+}
+
 /** Build a locked selection from a candidate-shaped payload. */
 export function selectionFromCandidate(
   candidate: {
@@ -315,6 +480,8 @@ export function selectionFromCandidate(
     manufacturer: string
     selectionTypes?: string[]
     source?: string
+    attributes?: Record<string, JsonValue>
+    ports?: DesignCardPort[]
     offers?: SelectionOffer[]
     evidence?: SelectionEvidence[]
   },
@@ -336,6 +503,8 @@ export function selectionFromCandidate(
     ...(rationale === undefined ? {} : { rationale }),
     offers: Array.isArray(candidate.offers) ? candidate.offers : [],
     evidence: Array.isArray(candidate.evidence) ? candidate.evidence : [],
+    ...(candidate.attributes === undefined ? {} : { attributes: { ...candidate.attributes } }),
+    ...(candidate.ports === undefined ? {} : { ports: candidate.ports.map((port) => ({ ...port })) }),
     boundAt,
   }
 }

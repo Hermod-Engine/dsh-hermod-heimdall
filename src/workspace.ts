@@ -21,7 +21,8 @@ import {
   type DesignEdgeKind,
   type DesignTree,
 } from './design-tree.js'
-import type { DesignAlternate, DesignSelection } from './selection.js'
+import { readSelectionConstraints } from './selection.js'
+import type { DesignAlternate, DesignSelection, SelectionConstraint } from './selection.js'
 import { aggregateBom, bomCompleteness, type BomAggregate } from './bom.js'
 import {
   DESIGN_STAGES,
@@ -33,6 +34,7 @@ import {
 } from './stages.js'
 import type { StageEvidenceRule } from './executors.js'
 import { resolveDrawingSource } from './drawings.js'
+import { readFirmwareCheck, type FirmwareCheckReport } from './firmware.js'
 
 export type WorkspaceNodeKind = 'product' | 'domain' | 'card' | 'artifact'
 export type WorkspaceLayer = 0 | 1 | 2 | 3
@@ -42,6 +44,7 @@ export type WorkspaceArtifactKind =
   | 'step'
   | 'mechanical-drawing'
   | 'bom'
+  | 'firmware'
 
 export const WORKSPACE_ARTIFACTS: readonly WorkspaceArtifactKind[] = [
   'schematic',
@@ -49,6 +52,7 @@ export const WORKSPACE_ARTIFACTS: readonly WorkspaceArtifactKind[] = [
   'step',
   'mechanical-drawing',
   'bom',
+  'firmware',
 ]
 
 export const WORKSPACE_ARTIFACT_LABELS: Record<WorkspaceArtifactKind, string> = {
@@ -57,6 +61,7 @@ export const WORKSPACE_ARTIFACT_LABELS: Record<WorkspaceArtifactKind, string> = 
   step: 'STEP 装配',
   'mechanical-drawing': '机械图纸',
   bom: 'BOM',
+  firmware: '固件',
 }
 
 export interface WorkspaceGateCheckRef {
@@ -102,6 +107,8 @@ export interface WorkspaceNode {
   source?: { field: string; path: string }
   /** Persisted `contract.drawings[artifact]` record for artifact nodes. */
   drawing?: WorkspaceDrawingRecord
+  /** Persisted firmware check report for the firmware artifact. */
+  firmwareCheck?: FirmwareCheckReport
   orphaned?: boolean
   derived?: boolean
   ports: DesignCardPort[]
@@ -113,6 +120,8 @@ export interface WorkspaceNode {
   selectionType?: string
   selection?: DesignSelection
   alternates?: DesignAlternate[]
+  /** Authored hard constraints on candidate attributes for this card. */
+  selectionConstraints?: SelectionConstraint[]
   missingSelection?: boolean
   badges: WorkspaceBadges
   refs: {
@@ -140,6 +149,7 @@ export type WorkspaceActionCommand =
   | { type: 'select-card'; cardId: string; tab?: string }
   | { type: 'run-gate'; stage: DesignStage }
   | { type: 'generate-drawing'; artifact: WorkspaceArtifactKind }
+  | { type: 'check-firmware' }
   | { type: 'open-debug'; caseId: string }
   | { type: 'review-bom'; mpn?: string }
   | { type: 'propose-tree' }
@@ -153,6 +163,7 @@ export interface WorkspaceAction {
     | 'selection'
     | 'gate'
     | 'drawing'
+    | 'firmware'
     | 'debug'
     | 'upgrade'
     | 'bom'
@@ -354,6 +365,8 @@ function artifactSource(
       return stringAt(snapshot.contract, ['stepPath']) ?? partsSource(snapshot)
     case 'bom':
       return stringAt(snapshot.contract, ['schematicPath'])
+    case 'firmware':
+      return stringAt(snapshot.contract, ['firmwarePath'])
   }
 }
 
@@ -369,6 +382,20 @@ function artifactStatus(
   aggregate: BomAggregate,
 ): Pick<WorkspaceNode, 'status' | 'generatedAt' | 'evidenceAt'> {
   const record = drawingRecord(snapshot, kind)
+  if (kind === 'firmware') {
+    const check = isRecord(snapshot.contract.firmwareCheck)
+      ? snapshot.contract.firmwareCheck
+      : undefined
+    if (check === undefined || artifactSource(snapshot, 'firmware') === undefined) {
+      return { status: 'planned' }
+    }
+    return {
+      status: check.passed === true ? 'ready' : 'failed',
+      ...(typeof check.checkedAt === 'string'
+        ? { generatedAt: check.checkedAt, evidenceAt: check.checkedAt }
+        : {}),
+    }
+  }
   if (kind === 'bom') {
     if (aggregate.rows.length === 0) {
       return { status: 'planned' }
@@ -418,6 +445,7 @@ function nodeForCard(
   const layer: WorkspaceLayer = card.id === rootId ? 0 : domain ? 1 : 2
   const stages = kind === 'product' || kind === 'domain' ? undefined : stagesForCard(card)
   const readiness = cardReadiness(tree, card.id)
+  const selectionConstraints = readSelectionConstraints(card.contract.selectionConstraints)
   return {
     id: cardNodeId(card.id),
     kind,
@@ -435,6 +463,7 @@ function nodeForCard(
     ...(card.alternates === undefined
       ? {}
       : { alternates: card.alternates.map((entry) => ({ ...entry })) }),
+    ...(selectionConstraints.length === 0 ? {} : { selectionConstraints }),
     ...(card.selectionType !== undefined &&
     card.selection === undefined &&
     card.status !== 'Rejected'
@@ -678,16 +707,26 @@ export function buildWorkspaceProjection(
   for (const kind of WORKSPACE_ARTIFACTS) {
     const status = artifactStatus(snapshot, kind, aggregate)
     const drawing = drawingRecord(snapshot, kind)
-    const resolution = resolveDrawingSource(snapshot.contract, kind)
-    const source = resolution.ok
-      ? {
-          field: resolution.source.field,
-          path:
-            resolution.source.projectPath ??
-            resolution.source.stepPath ??
-            `parts:${resolution.source.parts?.length ?? 0}`,
-        }
-      : undefined
+    const source =
+      kind === 'firmware'
+        ? (() => {
+            const path = artifactSource(snapshot, 'firmware')
+            return path === undefined ? undefined : { field: 'firmwarePath', path }
+          })()
+        : (() => {
+            const resolution = resolveDrawingSource(snapshot.contract, kind)
+            return resolution.ok
+              ? {
+                  field: resolution.source.field,
+                  path:
+                    resolution.source.projectPath ??
+                    resolution.source.stepPath ??
+                    `parts:${resolution.source.parts?.length ?? 0}`,
+                }
+              : undefined
+          })()
+    const firmwareCheck =
+      kind === 'firmware' ? readFirmwareCheck(snapshot.contract.firmwareCheck) : undefined
     const node: WorkspaceNode = {
       id: artifactNodeId(kind),
       kind: 'artifact',
@@ -699,10 +738,13 @@ export function buildWorkspaceProjection(
           ? ['electrical']
           : kind === 'bom'
             ? ['sourcing']
-            : ['mechanical', 'cross_domain'],
+            : kind === 'firmware'
+              ? ['debug']
+              : ['mechanical', 'cross_domain'],
       ...status,
       ...(source === undefined ? {} : { source }),
       ...(drawing === undefined ? {} : { drawing }),
+      ...(firmwareCheck === undefined ? {} : { firmwareCheck }),
       ports: [],
       badges: emptyBadges(),
       refs: emptyRefs(),
@@ -860,6 +902,8 @@ export function buildWorkspaceProjection(
         return tree.cards.filter((card) => card.kind === 'mechanical')
       case 'bom':
         return tree.cards.filter((card) => card.selectionType !== undefined)
+      case 'firmware':
+        return tree.cards.filter((card) => card.kind === 'code' || card.kind === 'test')
     }
   }
   for (const kind of WORKSPACE_ARTIFACTS) {
@@ -954,6 +998,26 @@ export function buildWorkspaceProjection(
     if (node === undefined) continue
     if (node.status === 'ready') continue
     const source = artifactSource(snapshot, kind)
+    if (kind === 'firmware') {
+      nextActions.push(
+        action(
+          snapshot,
+          'firmware:check',
+          node.status === 'failed' ? 'critical' : 'normal',
+          'firmware',
+          '运行固件检查',
+          source === undefined
+            ? '缺少 firmwarePath；先补充固件项目路径。'
+            : node.status === 'failed'
+              ? '最近固件检查失败，请修复后重试。'
+              : '固件项目已就绪，可运行清单检查。',
+          node.id,
+          { type: 'check-firmware' },
+          'debug',
+        ),
+      )
+      continue
+    }
     const priority: WorkspaceAction['priority'] =
       node.status === 'failed' ? 'critical' : 'normal'
     nextActions.push(
@@ -1056,5 +1120,7 @@ function artifactSourceField(kind: WorkspaceArtifactKind): string {
       return 'boardPath'
     case 'mechanical-drawing':
       return 'stepPath'
+    case 'firmware':
+      return 'firmwarePath'
   }
 }

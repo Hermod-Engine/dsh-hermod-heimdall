@@ -51,17 +51,25 @@ import {
 } from './impacts.js'
 import { isDesignStage, type DesignStage } from './stages.js'
 import {
+  evaluateSelectionEligibility,
+  readSelectionConstraints,
   selectionFromCandidate,
   selectionTypeCompatible,
   selectionTypeSpec,
   SELECTION_TYPES,
+  type CandidateEligibility,
   type DesignSelection,
+  type SelectionConstraint,
   type SelectionEvidence,
   type DesignAlternate,
   type SelectionOffer,
   type SelectionTypeSpec,
 } from './selection.js'
 import type { DesignCardPort } from './design-tree.js'
+import {
+  checkFirmwareProject,
+  type FirmwareCheckReport,
+} from './firmware.js'
 import {
   aggregateBom,
   bomCompleteness,
@@ -348,6 +356,8 @@ export interface CanvasCandidate {
   tier: 'S' | 'A' | 'P' | 'B'
   confidence: 'low' | 'medium' | 'high'
   source: string
+  /** Hard-constraint result when the search is scoped to a card. */
+  eligibility?: CandidateEligibility
 }
 
 /** Candidate search outcome with the contract-BOM merge count. */
@@ -366,6 +376,8 @@ export interface SelectionCandidateInput {
   manufacturer: string
   selectionTypes?: string[]
   source?: string
+  attributes?: Record<string, JsonValue>
+  ports?: DesignCardPort[]
   offers?: SelectionOffer[]
   evidence?: SelectionEvidence[]
 }
@@ -656,6 +668,11 @@ function toGateReport(stage: DesignStage, result: AdvanceStageResult): CanvasGat
   }
 }
 
+export interface CanvasFirmwareOutcome {
+  snapshot: CanvasSnapshot
+  report: FirmwareCheckReport
+}
+
 export interface CanvasService {
   list(): CanvasListItem[]
   get(canvasId: string): CanvasSnapshot
@@ -746,6 +763,8 @@ export interface CanvasService {
     expectedRevision?: number,
     signal?: AbortSignal,
   ): Promise<CanvasDrawingOutcome>
+  /** Run the deterministic firmware manifest check and persist its report. */
+  firmwareCheck(canvasId: string, expectedRevision?: number): CanvasFirmwareOutcome
   /** Read one generated SVG back without mutating the canvas. */
   previewDrawing(
     canvasId: string,
@@ -791,6 +810,20 @@ export interface CanvasService {
     canvasId: string,
     cardId: string,
     mpn: string,
+    expectedRevision?: number,
+  ): CanvasSnapshot
+  /** Lock or unlock the primary selection; locked selections cannot be replaced. */
+  setSelectionLock(
+    canvasId: string,
+    cardId: string,
+    locked: boolean,
+    expectedRevision?: number,
+  ): CanvasSnapshot
+  /** Replace the card's authored hard constraints on candidate attributes. */
+  setSelectionConstraints(
+    canvasId: string,
+    cardId: string,
+    constraints: readonly SelectionConstraint[],
     expectedRevision?: number,
   ): CanvasSnapshot
   removeModule(canvasId: string, moduleId: string, expectedRevision?: number): CanvasSnapshot
@@ -1357,6 +1390,32 @@ export class HermodCanvasService implements CanvasService {
     return { artifact, path: record.path, svg, bytes }
   }
 
+  firmwareCheck(canvasId: string, expectedRevision?: number): CanvasFirmwareOutcome {
+    const canvas = this.#store.get(canvasId)
+    const path =
+      typeof canvas.contract.firmwarePath === 'string'
+        ? canvas.contract.firmwarePath.trim()
+        : ''
+    if (path === '') {
+      throw new CanvasError(
+        'FIRMWARE_PATH_MISSING',
+        `Canvas ${canvasId} has no firmwarePath; fill the firmware contract first.`,
+      )
+    }
+    const report = checkFirmwareProject(path, new Date().toISOString())
+    const snapshot = this.#store.setContract(
+      canvasId,
+      { firmwareCheck: report as unknown as JsonValue },
+      expectedRevision,
+    )
+    this.#emit(
+      'revised',
+      `固件检查${report.passed ? '通过' : '失败'}：${path}`,
+      snapshot,
+    )
+    return { snapshot, report }
+  }
+
   selectionTypes(): SelectionTypeSpec[] {
     return structuredClone(SELECTION_TYPES) as SelectionTypeSpec[]
   }
@@ -1408,7 +1467,25 @@ export class HermodCanvasService implements CanvasService {
         bom: contractBomRows(canvas.contract),
         ...(input.signal === undefined ? {} : { signal: input.signal }),
       })
-      return toCandidateOutcome(raw, selectionType)
+      const outcome = toCandidateOutcome(raw, selectionType)
+      if (input.cardId !== undefined) {
+        const card = canvas.tree?.cards.find((entry) => entry.id === input.cardId)
+        if (card !== undefined) {
+          const spec =
+            selectionType === undefined ? undefined : selectionTypeSpec(selectionType)
+          const constraints = readSelectionConstraints(card.contract.selectionConstraints)
+          outcome.candidates = outcome.candidates.map((candidate) => ({
+            ...candidate,
+            eligibility: evaluateSelectionEligibility(
+              spec,
+              candidate.attributes,
+              candidate.ports,
+              constraints,
+            ),
+          }))
+        }
+      }
+      return outcome
     } catch (error) {
       if (error instanceof CanvasError) throw error
       throw new CanvasError(
@@ -1436,6 +1513,9 @@ export class HermodCanvasService implements CanvasService {
         if (card.selectionType === undefined) {
           throw new Error(`card ${input.cardId} has no selection type`)
         }
+        if (card.selection !== undefined && card.selection.locked) {
+          throw new Error('primary selection is locked; unlock it before replacing')
+        }
         const candidate = toCandidate(input.candidate)
         if (candidate === undefined) throw new Error('candidate must have id, mpn and manufacturer')
         if (
@@ -1446,6 +1526,24 @@ export class HermodCanvasService implements CanvasService {
         ) {
           throw new Error(
             `candidate ${candidate.mpn} is not compatible with ${card.selectionType}`,
+          )
+        }
+        const eligibility = evaluateSelectionEligibility(
+          selectionTypeSpec(card.selectionType),
+          candidate.attributes,
+          candidate.ports,
+          readSelectionConstraints(card.contract.selectionConstraints),
+        )
+        if (!eligibility.eligible && candidate.source !== 'contract-bom') {
+          const reasons = [
+            ...eligibility.missingAttributes.map((attribute) => `缺少属性 ${attribute}`),
+            ...eligibility.missingPorts.map((port) => `缺少端口 ${port}`),
+            ...eligibility.unmetConstraints.map(
+              (entry) => `${entry.attribute} ${entry.reason}`,
+            ),
+          ]
+          throw new Error(
+            `candidate ${candidate.mpn} fails selection constraints: ${reasons.join('；')}`,
           )
         }
         const quantity = input.quantity ?? 1
@@ -1494,6 +1592,24 @@ export class HermodCanvasService implements CanvasService {
         ) {
           throw new Error(
             `candidate ${candidate.mpn} is not compatible with ${card.selection.selectionType}`,
+          )
+        }
+        const eligibility = evaluateSelectionEligibility(
+          selectionTypeSpec(card.selection.selectionType),
+          candidate.attributes,
+          candidate.ports,
+          readSelectionConstraints(card.contract.selectionConstraints),
+        )
+        if (!eligibility.eligible && candidate.source !== 'contract-bom') {
+          const reasons = [
+            ...eligibility.missingAttributes.map((attribute) => `缺少属性 ${attribute}`),
+            ...eligibility.missingPorts.map((port) => `缺少端口 ${port}`),
+            ...eligibility.unmetConstraints.map(
+              (entry) => `${entry.attribute} ${entry.reason}`,
+            ),
+          ]
+          throw new Error(
+            `candidate ${candidate.mpn} fails selection constraints: ${reasons.join('；')}`,
           )
         }
         if (candidate.mpn.toLowerCase() === card.selection.mpn.toLowerCase()) {
@@ -1545,6 +1661,57 @@ export class HermodCanvasService implements CanvasService {
         return tree
       },
       `已移除替代料 ${mpn}。`,
+      expectedRevision,
+    )
+  }
+
+  setSelectionLock(
+    canvasId: string,
+    cardId: string,
+    locked: boolean,
+    expectedRevision?: number,
+  ): CanvasSnapshot {
+    return this.#updateTree(
+      canvasId,
+      (tree) => {
+        const card = tree.cards.find((entry) => entry.id === cardId)
+        if (card === undefined) throw new Error(`unknown card ${cardId}`)
+        if (card.selection === undefined) {
+          throw new Error('bind a primary selection before locking it')
+        }
+        card.selection = { ...card.selection, locked }
+        return tree
+      },
+      locked ? `已锁定卡片 ${cardId} 的主选型。` : `已解锁卡片 ${cardId} 的主选型。`,
+      expectedRevision,
+    )
+  }
+
+  setSelectionConstraints(
+    canvasId: string,
+    cardId: string,
+    constraints: readonly SelectionConstraint[],
+    expectedRevision?: number,
+  ): CanvasSnapshot {
+    const normalized = readSelectionConstraints(constraints)
+    if (normalized.length !== constraints.length) {
+      throw new CanvasError(
+        'CANVAS_SELECTION_INVALID',
+        'Each selection constraint needs an attribute and at least one of min/max/equals/includes.',
+      )
+    }
+    return this.#updateTree(
+      canvasId,
+      (tree) => {
+        const card = tree.cards.find((entry) => entry.id === cardId)
+        if (card === undefined) throw new Error(`unknown card ${cardId}`)
+        card.contract = {
+          ...card.contract,
+          selectionConstraints: normalized as unknown as JsonValue,
+        }
+        return tree
+      },
+      `已更新卡片 ${cardId} 的 ${normalized.length} 条选型约束。`,
       expectedRevision,
     )
   }
@@ -1927,6 +2094,13 @@ export async function dispatchCanvas(
           ok: true,
           value: service.bomCompleteness(readString(input, 'canvasId')) as unknown as JsonValue,
         }
+      case 'firmware.check': {
+        const outcome = service.firmwareCheck(
+          readString(input, 'canvasId'),
+          readOptionalNumber(input, 'expectedRevision'),
+        )
+        return { ok: true, value: outcome as unknown as JsonValue }
+      }
       case 'selection.types':
         return { ok: true, value: service.selectionTypes() as unknown as JsonValue }
       case 'selection.candidates': {
@@ -1977,6 +2151,36 @@ export async function dispatchCanvas(
           readString(input, 'canvasId'),
           readString(input, 'cardId'),
           readString(input, 'mpn'),
+          readOptionalNumber(input, 'expectedRevision'),
+        )
+        return { ok: true, value: canvas as unknown as JsonValue }
+      }
+      case 'selection.lock': {
+        if (typeof input.locked !== 'boolean') {
+          throw new CanvasError(
+            'CANVAS_INVALID_INPUT',
+            'selection.lock needs a boolean locked.',
+          )
+        }
+        const canvas = service.setSelectionLock(
+          readString(input, 'canvasId'),
+          readString(input, 'cardId'),
+          input.locked,
+          readOptionalNumber(input, 'expectedRevision'),
+        )
+        return { ok: true, value: canvas as unknown as JsonValue }
+      }
+      case 'selection.constraints': {
+        if (!Array.isArray(input.constraints)) {
+          throw new CanvasError(
+            'CANVAS_INVALID_INPUT',
+            'selection.constraints needs a constraints array.',
+          )
+        }
+        const canvas = service.setSelectionConstraints(
+          readString(input, 'canvasId'),
+          readString(input, 'cardId'),
+          input.constraints as unknown as SelectionConstraint[],
           readOptionalNumber(input, 'expectedRevision'),
         )
         return { ok: true, value: canvas as unknown as JsonValue }

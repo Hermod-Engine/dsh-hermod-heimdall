@@ -30,8 +30,8 @@ describe('workspace projection', () => {
     expect(projection.nodes.filter((node) => node.kind === 'product')).toHaveLength(1)
     expect(projection.nodes.filter((node) => node.kind === 'domain')).toHaveLength(5)
     expect(projection.nodes.filter((node) => node.kind === 'card')).toHaveLength(11)
-    expect(projection.nodes.filter((node) => node.kind === 'artifact')).toHaveLength(5)
-    expect(projection.summary).toMatchObject({ domains: 5, cards: 11, artifacts: 5 })
+    expect(projection.nodes.filter((node) => node.kind === 'artifact')).toHaveLength(6)
+    expect(projection.summary).toMatchObject({ domains: 5, cards: 11, artifacts: 6 })
 
     const root = projection.nodes.find((node) => node.kind === 'product')
     expect(root?.layer).toBe(0)

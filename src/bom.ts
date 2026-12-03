@@ -9,7 +9,18 @@
 
 import type { JsonValue } from './canvas.js'
 import type { DesignTree } from './design-tree.js'
-import type { SelectionOffer } from './selection.js'
+import {
+  evaluateSelectionEligibility,
+  readSelectionConstraints,
+  selectionTypeSpec,
+  type SelectionOffer,
+} from './selection.js'
+
+export interface BomConstraintIssue {
+  cardId: string
+  cardTitle: string
+  reasons: string[]
+}
 
 export interface BomRow {
   key: string
@@ -22,6 +33,8 @@ export interface BomRow {
   offers: SelectionOffer[]
   locked: boolean
   risks: string[]
+  /** Bound selections that no longer satisfy their card constraints. */
+  constraintIssues: BomConstraintIssue[]
 }
 
 export interface BomMissingSelection {
@@ -174,6 +187,7 @@ export function aggregateBom(
         offers: [],
         locked: selection.locked,
         risks: [],
+        constraintIssues: [],
       }
       rows.set(key, row)
     }
@@ -183,6 +197,29 @@ export function aggregateBom(
     if (!row.sources.includes(selection.source)) row.sources.push(selection.source)
     row.locked = row.locked && selection.locked
     for (const offer of selection.offers) mergeOffer(row, offer)
+    // Selections bound before M17-B have no attribute snapshot; those stay
+    // unchecked rather than being flagged as violations on every BOM read.
+    if (selection.attributes !== undefined) {
+      const eligibility = evaluateSelectionEligibility(
+        selectionTypeSpec(selection.selectionType),
+        selection.attributes,
+        selection.ports ?? [],
+        readSelectionConstraints(card.contract.selectionConstraints),
+      )
+      if (!eligibility.eligible) {
+        row.constraintIssues.push({
+          cardId: card.id,
+          cardTitle: card.title,
+          reasons: [
+            ...eligibility.missingAttributes.map((attribute) => `缺少属性 ${attribute}`),
+            ...eligibility.missingPorts.map((port) => `缺少端口 ${port}`),
+            ...eligibility.unmetConstraints.map(
+              (entry) => `${entry.attribute} ${entry.reason}`,
+            ),
+          ],
+        })
+      }
+    }
   }
 
   for (const entry of contractRows(contract)) {
@@ -209,6 +246,7 @@ export function aggregateBom(
       offers: [],
       locked: true,
       risks: [],
+      constraintIssues: [],
     }
     const offer = offerFromContract(entry)
     if (offer !== undefined) row.offers.push(offer)
@@ -217,7 +255,10 @@ export function aggregateBom(
 
   const result: BomRow[] = [...rows.values()].map((row) => ({
     ...row,
-    risks: riskFor(row),
+    risks: [
+      ...riskFor(row),
+      ...(row.constraintIssues.length > 0 ? ['CONSTRAINT_VIOLATION'] : []),
+    ],
   }))
   result.sort((left, right) => left.mpn.localeCompare(right.mpn))
 
@@ -260,6 +301,14 @@ export function bomCompleteness(aggregate: BomAggregate): BomCompleteness {
     })
   }
   for (const row of aggregate.rows) {
+    for (const issue of row.constraintIssues) {
+      warnings.push({
+        code: 'BOM_CONSTRAINT_VIOLATION',
+        message: `${row.mpn} 在「${issue.cardTitle}」上不满足选型约束：${issue.reasons.join('；')}。`,
+        cardId: issue.cardId,
+        mpn: row.mpn,
+      })
+    }
     if (row.risks.includes('NO_OFFER')) {
       warnings.push({
         code: 'BOM_NO_OFFER',

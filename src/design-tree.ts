@@ -188,6 +188,11 @@ function isPort(value: unknown): value is DesignCardPort {
   )
 }
 
+/** Public port validator for selection eligibility checks. */
+export function isDesignCardPort(value: unknown): value is DesignCardPort {
+  return isPort(value)
+}
+
 export function isDesignCard(value: unknown): value is DesignCard {
   if (!isObject(value)) return false
   return (

@@ -586,8 +586,12 @@ describe('selection candidates and binding', () => {
     mpn: 'ESP32-S3-WROOM-1-N8R8',
     manufacturer: 'Espressif',
     selectionTypes: ['compute.mcu'],
-    attributes: { voltageMin: 3, voltageMax: 3.6 },
-    ports: [{ id: 'power-in', kind: 'power', direction: 'in' }],
+    attributes: { voltageMin: 3, voltageMax: 3.6, interfaces: 'I2C,UART,SPI,GPIO' },
+    ports: [
+      { id: 'power-in', kind: 'power' as const, direction: 'in' as const },
+      { id: 'i2c', kind: 'data' as const, direction: 'bidir' as const },
+      { id: 'uart', kind: 'data' as const, direction: 'bidir' as const },
+    ],
     offers: [{ supplier: 'LCSC', stock: 1520, unitPrice: 18.5, currency: 'CNY' }],
     evidence: [{ kind: 'datasheet' as const, url: 'https://example.test/esp32.pdf' }],
     tier: 'A',
@@ -668,7 +672,45 @@ describe('selection candidates and binding', () => {
         cardId: mcu.id,
         candidate: { ...candidate, selectionTypes: ['interface.usb'] },
       }),
+    ).toThrowError(/locked/)
+
+    const unlocked = service.setSelectionLock(canvas.id, mcu.id, false)
+    expect(
+      unlocked.tree!.cards.find((card) => card.id === mcu.id)?.selection?.locked,
+    ).toBe(false)
+    expect(() =>
+      service.bindSelection(canvas.id, {
+        cardId: mcu.id,
+        candidate: { ...candidate, selectionTypes: ['interface.usb'] },
+      }),
     ).toThrowError(/not compatible/)
+
+    service.setSelectionConstraints(canvas.id, mcu.id, [
+      { attribute: 'voltageMax', max: 3 },
+    ])
+    const constrainedSearch = await service.candidates(canvas.id, { cardId: mcu.id })
+    expect(constrainedSearch.candidates[0]?.eligibility).toMatchObject({
+      eligible: false,
+      unmetConstraints: [{ attribute: 'voltageMax', reason: '高于最大值 3' }],
+    })
+    const completeness = service.bomCompleteness(canvas.id)
+    expect(completeness.warnings).toEqual(
+      expect.arrayContaining([expect.objectContaining({ code: 'BOM_CONSTRAINT_VIOLATION' })]),
+    )
+    expect(() =>
+      service.bindSelection(canvas.id, { cardId: mcu.id, candidate }),
+    ).toThrowError(/selection constraints/)
+
+    const compliant = {
+      ...candidate,
+      id: 'lcsc_LOWVOLT',
+      mpn: 'LOW-VOLT-MCU',
+      attributes: { ...candidate.attributes, voltageMax: 2.9 },
+    }
+    const rebound = service.bindSelection(canvas.id, { cardId: mcu.id, candidate: compliant })
+    expect(
+      rebound.tree!.cards.find((card) => card.id === mcu.id)?.selection?.mpn,
+    ).toBe('LOW-VOLT-MCU')
 
     const removed = service.removeAlternate(canvas.id, mcu.id, 'rp2040')
     expect(
@@ -835,6 +877,33 @@ describe('debug sessions', () => {
     expect(conflict.ok).toBe(false)
     if (conflict.ok) return
     expect(conflict.error.code).toBe('CANVAS_REVISION_CONFLICT')
+  })
+
+  it('runs the firmware manifest check and persists its report', () => {
+    const root = mkdtempSync(join(tmpdir(), 'heimdall-firmware-service-'))
+    writeFileSync(
+      join(root, 'hermod.firmware.json'),
+      JSON.stringify({ language: 'c', target: 'esp32-s3', entry: 'main.c' }),
+      'utf8',
+    )
+    writeFileSync(join(root, 'main.c'), 'int main(void) { return 0; }', 'utf8')
+    const store = makeStore()
+    const canvas = store.open({ stage: 'debug' })
+    store.setContract(canvas.id, { firmwarePath: root })
+    const service = new HermodCanvasService(store)
+
+    const outcome = service.firmwareCheck(canvas.id)
+    expect(outcome.report).toMatchObject({
+      passed: true,
+      library_version: 'hermod-firmware-check@0.1.0',
+    })
+    expect(outcome.snapshot.contract.firmwareCheck).toMatchObject({
+      passed: true,
+      manifest: { language: 'c', target: 'esp32-s3', entry: 'main.c' },
+    })
+
+    const missing = store.open({ stage: 'debug' })
+    expect(() => service.firmwareCheck(missing.id)).toThrowError(CanvasError)
   })
 
   it('applies upgrade decisions into the card contract and defers with a hotspot', () => {
