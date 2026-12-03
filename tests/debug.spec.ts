@@ -78,6 +78,14 @@ describe('debug localization', () => {
     expect(recommended?.downstream).toEqual(
       expect.arrayContaining([{ executor: 'thor', check: 'drc' }]),
     )
+    const powerKinds = proposals
+      .filter((entry) => tree.cards.find((card) => card.id === entry.cardId)?.ports.some(
+        (port) => port.kind === 'power',
+      ))
+      .map((entry) => entry.kind)
+    expect(powerKinds.length).toBeGreaterThan(0)
+    expect(powerKinds.every((kind) => kind === 'power-margin')).toBe(true)
+    expect(proposals.every((entry) => typeof entry.kind === 'string')).toBe(true)
 
     const again = createUpgradeProposals(tree, confirmed)
     expect(again).toEqual(proposals)

@@ -1078,11 +1078,16 @@ export class HermodCanvasService implements CanvasService {
     expectedRevision?: number,
   ): CanvasSnapshot {
     const result = this.#store.resolveDecision(canvasId, nodeId, input, expectedRevision)
-    this.#emit(
-      'decision-resolved',
-      `Decision ${nodeId} resolved with ${input.optionId ?? input.freeText ?? 'a field value'}.`,
-      result.snapshot,
-    )
+    const upgrade = result.node.upgrade
+    let summary: string
+    if (upgrade !== undefined && input.optionId === 'apply') {
+      summary = `Applied upgrade ${upgrade.proposalId} to card ${upgrade.cardId}.`
+    } else if (upgrade !== undefined && input.optionId === 'defer') {
+      summary = `Deferred upgrade ${upgrade.proposalId} for card ${upgrade.cardId}.`
+    } else {
+      summary = `Decision ${nodeId} resolved with ${input.optionId ?? input.freeText ?? 'a field value'}.`
+    }
+    this.#emit('decision-resolved', summary, result.snapshot)
     return result.snapshot
   }
 
@@ -1714,6 +1719,12 @@ export class HermodCanvasService implements CanvasService {
       field: `upgrade.${entryProposal.cardId}`,
       title: `升级提案：${entryProposal.title}`,
       evidence: `${entryProposal.rationale}（来源：调试会话 ${entry.id}）`,
+      upgrade: {
+        proposalId: entryProposal.id,
+        caseId: entry.id,
+        cardId: entryProposal.cardId,
+        kind: entryProposal.kind,
+      },
       options: [
         {
           id: 'apply',

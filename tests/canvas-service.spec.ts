@@ -836,4 +836,60 @@ describe('debug sessions', () => {
     if (conflict.ok) return
     expect(conflict.error.code).toBe('CANVAS_REVISION_CONFLICT')
   })
+
+  it('applies upgrade decisions into the card contract and defers with a hotspot', () => {
+    const store = makeStore()
+    const service = new HermodCanvasService(store)
+    const canvas = service.open({ stage: 'proposal' })
+    const tree = service.proposeTree(canvas.id, undefined, canvas.revision)
+    const reported = service.reportDebug(tree.id, {
+      symptom: 'USB 供电不稳定，插上电池后掉压',
+    })
+    const resolved = service.resolveDebugCase(
+      tree.id,
+      reported.case.id,
+      'passed',
+      '示波器测得 5.02V，纹波 18mV',
+    )
+    const proposals = service.debugUpgrades(tree.id, resolved.case.id)
+    expect(proposals.length).toBeGreaterThan(1)
+    const power = proposals.find((entry) => entry.kind === 'power-margin') ?? proposals[0]!
+    const other = proposals.find((entry) => entry.id !== power.id)!
+
+    const applied = service.applyDebugUpgrades(tree.id, resolved.case.id, [power.id])
+    const appliedNode = applied.decisionNodes[0]!
+    expect(appliedNode.upgrade).toMatchObject({
+      proposalId: power.id,
+      caseId: resolved.case.id,
+      cardId: power.cardId,
+      kind: power.kind,
+    })
+
+    const answered = service.answer(tree.id, appliedNode.id, { optionId: 'apply' })
+    const card = answered.tree?.cards.find((entry) => entry.id === power.cardId)
+    expect(card?.contract.upgrades).toEqual([
+      expect.objectContaining({ proposalId: power.id, kind: power.kind }),
+    ])
+    expect(card?.contract.acceptance).toContain(power.action)
+
+    const again = service.answer(tree.id, appliedNode.id, { optionId: 'apply' })
+    const againCard = again.tree?.cards.find((entry) => entry.id === power.cardId)
+    expect(againCard?.contract.upgrades).toHaveLength(1)
+
+    const deferred = service.applyDebugUpgrades(tree.id, resolved.case.id, [other.id])
+    const deferredNode = deferred.decisionNodes[0]!
+    const deferredAnswer = service.answer(tree.id, deferredNode.id, { optionId: 'defer' })
+    const otherCard = deferredAnswer.tree?.cards.find((entry) => entry.id === other.cardId)
+    expect(otherCard?.contract.deferredUpgrades).toEqual([
+      expect.objectContaining({ proposalId: other.id }),
+    ])
+    expect(deferredAnswer.riskHotspots).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          level: 'Warning',
+          target: { kind: 'contract-field', path: `upgrade.${other.cardId}` },
+        }),
+      ]),
+    )
+  })
 })

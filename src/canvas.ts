@@ -13,6 +13,7 @@ import { dirname, resolve } from 'node:path'
 import { DESIGN_STAGES, type DesignStage } from './stages.js'
 import { designTreeErrors, type DesignTree } from './design-tree.js'
 import { isDebugCase, type DebugCase } from './debug.js'
+import { isUpgradeDecisionRef, type UpgradeDecisionRef } from './upgrades.js'
 
 const STORE_VERSION = 'hermod-canvases@1'
 
@@ -77,6 +78,8 @@ export interface DecisionNode {
   recommendationTier?: 'S' | 'A'
   /** Structured payload for the canvas; mirrors the legacy fields above. */
   recommendation?: DecisionRecommendation
+  /** Present on `upgrade.<cardId>` nodes; folded into the card on resolution. */
+  upgrade?: UpgradeDecisionRef
   resolution?: DecisionResolution
   createdAt: string
 }
@@ -225,6 +228,8 @@ export interface ClarificationDraft {
     level: RiskLevel
     reason: string
   }
+  /** Upgrade metadata carried onto the created `upgrade.<cardId>` node. */
+  upgrade?: UpgradeDecisionRef
 }
 
 export interface ClarificationResult {
@@ -746,6 +751,9 @@ export class CanvasStore {
     for (const draft of drafts) {
       const existing = unresolvedFor(draft.field)
       if (existing) {
+        if (existing.upgrade === undefined && draft.upgrade !== undefined) {
+          existing.upgrade = { ...draft.upgrade }
+        }
         decisionNodes.push(existing)
         continue
       }
@@ -757,6 +765,7 @@ export class CanvasStore {
         evidence: draft.evidence,
         options: clone(draft.options),
         allowFreeText: true,
+        ...(draft.upgrade === undefined ? {} : { upgrade: { ...draft.upgrade } }),
         createdAt: at,
       }
       decisionNodes.push(node)
@@ -832,6 +841,21 @@ export class CanvasStore {
     }
 
     const at = this.#now()
+    const resolvesUpgrade =
+      node.upgrade !== undefined &&
+      (optionId === 'apply' || optionId === 'defer') &&
+      node.resolution?.optionId !== optionId
+    if (resolvesUpgrade) {
+      const card = canvas.tree?.cards.find(
+        (candidate) => candidate.id === node.upgrade?.cardId,
+      )
+      if (card === undefined) {
+        throw new CanvasError(
+          'CANVAS_TREE_INVALID',
+          `Upgrade decision ${node.id} references missing card ${node.upgrade?.cardId}.`,
+        )
+      }
+    }
     if (canvas.state === 'Accepted' || canvas.state === 'Rejected') {
       const from = canvas.state
       canvas.state = 'Draft'
@@ -846,6 +870,9 @@ export class CanvasStore {
     }
     if (hasFieldValue) {
       canvas.contract = setContractPath(canvas.contract, node.field, input.fieldValue as JsonValue)
+    }
+    if (resolvesUpgrade && optionId !== undefined) {
+      this.#resolveUpgrade(canvas, node, optionId, at)
     }
 
     canvas.history.push({
@@ -1045,6 +1072,73 @@ export class CanvasStore {
     }
   }
 
+  /** Fold an applied/deferred upgrade decision into the owning card contract. */
+  #resolveUpgrade(
+    canvas: CanvasSnapshot,
+    node: DecisionNode,
+    optionId: 'apply' | 'defer',
+    at: string,
+  ): void {
+    const ref = node.upgrade
+    if (ref === undefined) return
+    const card = canvas.tree?.cards.find((candidate) => candidate.id === ref.cardId)
+    if (card === undefined) return
+    const action = node.options.find((option) => option.id === 'apply')?.description ?? ''
+    if (optionId === 'apply') {
+      const upgrades = Array.isArray(card.contract.upgrades) ? [...card.contract.upgrades] : []
+      if (upgrades.some((entry) => isObject(entry) && entry.proposalId === ref.proposalId)) {
+        return
+      }
+      upgrades.push({
+        proposalId: ref.proposalId,
+        caseId: ref.caseId,
+        kind: ref.kind,
+        title: node.title,
+        action,
+        appliedAt: at,
+      })
+      const acceptance = Array.isArray(card.contract.acceptance)
+        ? [...card.contract.acceptance]
+        : []
+      if (action !== '' && !acceptance.includes(action)) acceptance.push(action)
+      card.contract = {
+        ...card.contract,
+        upgrades,
+        ...(acceptance.length === 0 ? {} : { acceptance }),
+      }
+      return
+    }
+    const deferred = Array.isArray(card.contract.deferredUpgrades)
+      ? [...card.contract.deferredUpgrades]
+      : []
+    if (deferred.some((entry) => isObject(entry) && entry.proposalId === ref.proposalId)) return
+    deferred.push({
+      proposalId: ref.proposalId,
+      caseId: ref.caseId,
+      kind: ref.kind,
+      title: node.title,
+      deferredAt: at,
+    })
+    card.contract = { ...card.contract, deferredUpgrades: deferred }
+    const reason = `暂缓升级：${node.title}`
+    const path = `upgrade.${ref.cardId}`
+    const exists = canvas.riskHotspots.some(
+      (hotspot) =>
+        hotspot.reason === reason &&
+        hotspot.target.kind === 'contract-field' &&
+        hotspot.target.path === path,
+    )
+    if (!exists) {
+      canvas.riskHotspots.push({
+        id: `rh_${this.#newId()}`,
+        level: 'Warning',
+        reason,
+        target: { kind: 'contract-field', path },
+        createdAt: at,
+      })
+    }
+  }
+
   /** Return an accepted/rejected canvas to Draft before a structural edit. */
   #reopen(canvas: CanvasSnapshot, at: string): void {
     if (canvas.state === 'Accepted' || canvas.state === 'Rejected') {
@@ -1139,6 +1233,9 @@ function isDecisionNode(value: unknown): boolean {
     return false
   }
   if (value.recommendation !== undefined && !isDecisionRecommendation(value.recommendation)) {
+    return false
+  }
+  if (value.upgrade !== undefined && !isUpgradeDecisionRef(value.upgrade)) {
     return false
   }
   if (value.resolution !== undefined) {

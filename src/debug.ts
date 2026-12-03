@@ -10,6 +10,7 @@
 import { randomUUID } from 'node:crypto'
 import type { DesignCard, DesignTree } from './design-tree.js'
 import type { DownstreamImpactPreview } from './canvas.js'
+import { upgradeKindForCard, type UpgradeKind } from './upgrades.js'
 
 export const DEBUG_CASE_STATUSES = ['open', 'diagnosing', 'confirmed', 'closed'] as const
 export type DebugCaseStatus = (typeof DEBUG_CASE_STATUSES)[number]
@@ -315,6 +316,8 @@ export interface UpgradeProposal {
   id: string
   cardId: string
   cardTitle: string
+  /** Deterministic upgrade category; drives the contract writeback on apply. */
+  kind: UpgradeKind
   title: string
   /** Why this upgrade is proposed, tied to the debug evidence. */
   rationale: string
@@ -332,55 +335,52 @@ interface UpgradeTemplate {
 }
 
 function upgradeTemplate(card: DesignCard): UpgradeTemplate {
-  const type = card.selectionType ?? ''
-  if (type.startsWith('power.') || card.ports.some((port) => port.kind === 'power')) {
-    return {
-      title: (entry) => `提升「${entry.title}」供电余量`,
-      action: '按实测压降/纹波提高选型余量，补充输入保护、测试点与热校验。',
-      priority: 'recommended',
-      downstream: [
-        { executor: 'thor', check: 'drc' },
-        { executor: 'magni', check: 'thermal' },
-      ],
-    }
-  }
-  if (type.startsWith('sense.')) {
-    return {
-      title: (entry) => `提高「${entry.title}」采样精度与冗余`,
-      action: '增加参考基准/滤波与自校准，并把精度验收项写入卡片契约。',
-      priority: 'optional',
-      downstream: [{ executor: 'thor', check: 'erc' }],
-    }
-  }
-  if (type.startsWith('interface.')) {
-    return {
-      title: (entry) => `为「${entry.title}」增加接口保护`,
-      action: '补充 ESD/限流与枚举失败的自恢复策略，保留关键信号测试点。',
-      priority: 'optional',
-      downstream: [{ executor: 'thor', check: 'erc' }],
-    }
-  }
-  if (card.kind === 'mechanical') {
-    return {
-      title: (entry) => `优化「${entry.title}」装配间隙`,
-      action: '按实测装配结果调整间隙/紧固与公差，并重新运行几何干涉检查。',
-      priority: 'recommended',
-      downstream: [{ executor: 'magni', check: 'geometry' }],
-    }
-  }
-  if (card.kind === 'code' || card.kind === 'test') {
-    return {
-      title: (entry) => `为「${entry.title}」加入自检与日志`,
-      action: '把本次复现步骤固化为启动自检与结构化日志，补充回归测试。',
-      priority: 'optional',
-      downstream: [],
-    }
-  }
-  return {
-    title: (entry) => `为「${entry.title}」补充验收项`,
-    action: '将本次实测证据转化为卡片契约中的验收项与回归检查。',
-    priority: 'optional',
-    downstream: [],
+  switch (upgradeKindForCard(card)) {
+    case 'power-margin':
+      return {
+        title: (entry) => `提升「${entry.title}」供电余量`,
+        action: '按实测压降/纹波提高选型余量，补充输入保护、测试点与热校验。',
+        priority: 'recommended',
+        downstream: [
+          { executor: 'thor', check: 'drc' },
+          { executor: 'magni', check: 'thermal' },
+        ],
+      }
+    case 'sensing-precision':
+      return {
+        title: (entry) => `提高「${entry.title}」采样精度与冗余`,
+        action: '增加参考基准/滤波与自校准，并把精度验收项写入卡片契约。',
+        priority: 'optional',
+        downstream: [{ executor: 'thor', check: 'erc' }],
+      }
+    case 'interface-protection':
+      return {
+        title: (entry) => `为「${entry.title}」增加接口保护`,
+        action: '补充 ESD/限流与枚举失败的自恢复策略，保留关键信号测试点。',
+        priority: 'optional',
+        downstream: [{ executor: 'thor', check: 'erc' }],
+      }
+    case 'mechanical-clearance':
+      return {
+        title: (entry) => `优化「${entry.title}」装配间隙`,
+        action: '按实测装配结果调整间隙/紧固与公差，并重新运行几何干涉检查。',
+        priority: 'recommended',
+        downstream: [{ executor: 'magni', check: 'geometry' }],
+      }
+    case 'self-test':
+      return {
+        title: (entry) => `为「${entry.title}」加入自检与日志`,
+        action: '把本次复现步骤固化为启动自检与结构化日志，补充回归测试。',
+        priority: 'optional',
+        downstream: [],
+      }
+    case 'acceptance':
+      return {
+        title: (entry) => `为「${entry.title}」补充验收项`,
+        action: '将本次实测证据转化为卡片契约中的验收项与回归检查。',
+        priority: 'optional',
+        downstream: [],
+      }
   }
 }
 
@@ -406,6 +406,7 @@ export function createUpgradeProposals(
       id: `up_${debugCase.id}_${card.id}`,
       cardId: card.id,
       cardTitle: card.title,
+      kind: upgradeKindForCard(card),
       title: template.title(card),
       rationale: `症状「${debugCase.symptom}」在实测中已排除，证据：${rationaleBase}`,
       action: template.action,
