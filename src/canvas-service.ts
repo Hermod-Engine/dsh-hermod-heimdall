@@ -31,6 +31,16 @@ import {
   type ModuleImpactRule,
 } from './impacts.js'
 import { isDesignStage, type DesignStage } from './stages.js'
+import {
+  connectCards,
+  createDesignTree,
+  disconnectEdge,
+  moveCard,
+  proposalFromContract,
+  setCardStatus,
+  type DesignConnectionInput,
+  type DesignTree,
+} from './design-tree.js'
 
 /** Service key other plugins resolve with `ctx.get('hermodCanvas')`. */
 export const CANVAS_SERVICE = 'hermodCanvas'
@@ -383,6 +393,33 @@ export interface CanvasService {
   list(): CanvasListItem[]
   get(canvasId: string): CanvasSnapshot
   open(input: CanvasOpenInput): CanvasSnapshot
+  /** Generate or replace the engineering suggestion tree from the proposal. */
+  proposeTree(
+    canvasId: string,
+    proposal?: Record<string, unknown>,
+    expectedRevision?: number,
+  ): CanvasSnapshot
+  moveTreeCard(
+    canvasId: string,
+    input: { cardId: string; parentId: string; index?: number },
+    expectedRevision?: number,
+  ): CanvasSnapshot
+  connectTreeCards(
+    canvasId: string,
+    input: DesignConnectionInput,
+    expectedRevision?: number,
+  ): CanvasSnapshot
+  disconnectTreeEdge(
+    canvasId: string,
+    edgeId: string,
+    expectedRevision?: number,
+  ): CanvasSnapshot
+  setTreeCardStatus(
+    canvasId: string,
+    cardId: string,
+    status: string,
+    expectedRevision?: number,
+  ): CanvasSnapshot
   revise(
     canvasId: string,
     patch: Record<string, JsonValue>,
@@ -463,6 +500,101 @@ export class HermodCanvasService implements CanvasService {
     this.#runGate = options.runGate
     this.#runMesh = options.runMesh
     this.#runSchematic = options.runSchematic
+  }
+
+  #updateTree(
+    canvasId: string,
+    update: (tree: DesignTree) => DesignTree,
+    summary: string,
+    expectedRevision?: number,
+  ): CanvasSnapshot {
+    const canvas = this.#store.get(canvasId)
+    if (canvas.tree === undefined) {
+      throw new CanvasError('CANVAS_TREE_INVALID', `Canvas ${canvasId} has no design tree.`)
+    }
+    let next: DesignTree
+    try {
+      next = update(canvas.tree)
+    } catch (error) {
+      throw new CanvasError(
+        'CANVAS_TREE_INVALID',
+        error instanceof Error ? error.message : String(error),
+      )
+    }
+    const snapshot = this.#store.attachTree(canvasId, next, expectedRevision)
+    this.#emit('revised', summary, snapshot)
+    return snapshot
+  }
+
+  moveTreeCard(
+    canvasId: string,
+    input: { cardId: string; parentId: string; index?: number },
+    expectedRevision?: number,
+  ): CanvasSnapshot {
+    return this.#updateTree(
+      canvasId,
+      (tree) => moveCard(tree, input.cardId, input.parentId, input.index),
+      '设计树卡片已移动。',
+      expectedRevision,
+    )
+  }
+
+  connectTreeCards(
+    canvasId: string,
+    input: DesignConnectionInput,
+    expectedRevision?: number,
+  ): CanvasSnapshot {
+    return this.#updateTree(
+      canvasId,
+      (tree) => connectCards(tree, input),
+      '设计树新增连接。',
+      expectedRevision,
+    )
+  }
+
+  disconnectTreeEdge(
+    canvasId: string,
+    edgeId: string,
+    expectedRevision?: number,
+  ): CanvasSnapshot {
+    return this.#updateTree(
+      canvasId,
+      (tree) => disconnectEdge(tree, edgeId),
+      '设计树连接已移除。',
+      expectedRevision,
+    )
+  }
+
+  setTreeCardStatus(
+    canvasId: string,
+    cardId: string,
+    status: string,
+    expectedRevision?: number,
+  ): CanvasSnapshot {
+    return this.#updateTree(
+      canvasId,
+      (tree) =>
+        setCardStatus(tree, cardId, status as Parameters<typeof setCardStatus>[2]),
+      `设计树卡片状态已更新为 ${status}。`,
+      expectedRevision,
+    )
+  }
+
+  proposeTree(
+    canvasId: string,
+    proposal?: Record<string, unknown>,
+    expectedRevision?: number,
+  ): CanvasSnapshot {
+    const canvas = this.#store.get(canvasId)
+    const merged = { ...proposalFromContract(canvas.contract), ...(proposal ?? {}) }
+    const tree: DesignTree = createDesignTree(merged)
+    const next = this.#store.attachTree(canvasId, tree, expectedRevision)
+    this.#emit(
+      'revised',
+      `已生成工程建议树：${tree.cards.length} 张功能卡，${tree.edges.length} 条连接。`,
+      next,
+    )
+    return next
   }
 
   #emit(action: CanvasEventAction, summary: string, canvas: CanvasSnapshot): void {
@@ -755,6 +887,60 @@ export async function dispatchCanvas(
             : {}),
           ...(isObject(input.graph) ? { graph: input.graph as unknown as CanvasGraph } : {}),
         })
+        return { ok: true, value: canvas as unknown as JsonValue }
+      }
+      case 'tree.propose': {
+        const canvas = service.proposeTree(
+          readString(input, 'canvasId'),
+          isObject(input.proposal) ? input.proposal : undefined,
+          readOptionalNumber(input, 'expectedRevision'),
+        )
+        return { ok: true, value: canvas as unknown as JsonValue }
+      }
+      case 'tree.move': {
+        const canvas = service.moveTreeCard(
+          readString(input, 'canvasId'),
+          {
+            cardId: readString(input, 'cardId'),
+            parentId: readString(input, 'parentId'),
+            ...(readOptionalNumber(input, 'index') === undefined
+              ? {}
+              : { index: readOptionalNumber(input, 'index') }),
+          },
+          readOptionalNumber(input, 'expectedRevision'),
+        )
+        return { ok: true, value: canvas as unknown as JsonValue }
+      }
+      case 'tree.connect': {
+        const canvas = service.connectTreeCards(
+          readString(input, 'canvasId'),
+          {
+            from: readString(input, 'from'),
+            to: readString(input, 'to'),
+            kind: readString(input, 'kind') as DesignConnectionInput['kind'],
+            ...(typeof input.fromPort === 'string' ? { fromPort: input.fromPort } : {}),
+            ...(typeof input.toPort === 'string' ? { toPort: input.toPort } : {}),
+            ...(typeof input.label === 'string' ? { label: input.label } : {}),
+          },
+          readOptionalNumber(input, 'expectedRevision'),
+        )
+        return { ok: true, value: canvas as unknown as JsonValue }
+      }
+      case 'tree.disconnect': {
+        const canvas = service.disconnectTreeEdge(
+          readString(input, 'canvasId'),
+          readString(input, 'edgeId'),
+          readOptionalNumber(input, 'expectedRevision'),
+        )
+        return { ok: true, value: canvas as unknown as JsonValue }
+      }
+      case 'tree.card.status': {
+        const canvas = service.setTreeCardStatus(
+          readString(input, 'canvasId'),
+          readString(input, 'cardId'),
+          readString(input, 'status'),
+          readOptionalNumber(input, 'expectedRevision'),
+        )
         return { ok: true, value: canvas as unknown as JsonValue }
       }
       case 'revise': {

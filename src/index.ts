@@ -74,6 +74,36 @@ export type {
   RiskLevel,
 } from './canvas.js'
 
+export {
+  DESIGN_CARD_KINDS,
+  DESIGN_CARD_STATUSES,
+  DESIGN_EDGE_KINDS,
+  DESIGN_PORT_DIRECTIONS,
+  DESIGN_PORT_KINDS,
+  cardReadiness,
+  connectCards,
+  createDesignTree,
+  designTreeErrors,
+  disconnectEdge,
+  isDesignTree,
+  moveCard,
+  proposalFromContract,
+  setCardStatus,
+} from './design-tree.js'
+export type {
+  DesignCard,
+  DesignCardKind,
+  DesignCardPort,
+  DesignCardStatus,
+  DesignConnectionInput,
+  CardReadiness,
+  DesignEdgeKind,
+  DesignPortDirection,
+  DesignPortKind,
+  DesignProposal,
+  DesignTree,
+  DesignTreeEdge,
+} from './design-tree.js'
 export { CANVAS_SERVICE, HermodCanvasService, canvasFailure, dispatchCanvas } from './canvas-service.js'
 export type {
   CanvasGateOutcome,
@@ -122,7 +152,11 @@ export type {
   EvidenceItem,
 } from './advance-stage.js'
 
-export { CANVAS_MUTATION_OUTPUT_SCHEMA, CANVAS_SNAPSHOT_SCHEMA } from './schemas.js'
+export {
+  CANVAS_MUTATION_OUTPUT_SCHEMA,
+  CANVAS_SNAPSHOT_SCHEMA,
+  DESIGN_TREE_SCHEMA,
+} from './schemas.js'
 
 export type { CanvasEventAction, HermodCanvasEvent } from './events.js'
 export {

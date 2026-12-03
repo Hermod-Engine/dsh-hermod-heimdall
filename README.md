@@ -2,7 +2,7 @@
 
 Hermod 的编排与门禁插件：维护设计阶段状态机、校验阶段契约、生成 CCS 决策节点，并维护画布状态。它不包含任何电子或机械设计逻辑。
 
-## 当前状态（Milestone 9-P1）
+## 当前状态（Milestone 13-P1）
 
 - DSH/Cordis 插件骨架：`name = 'hermod-heimdall'`，`inject = ['tools']`
 - 5 个工具：`hermod_advance_stage`、`hermod_get_canvas`、`hermod_resolve_decision`、`hermod_resolve_canvas`、`hermod_revise_proposal`
@@ -16,6 +16,8 @@ Hermod 的编排与门禁插件：维护设计阶段状态机、校验阶段契�
 - 持久化文件损坏时插件启动日志报错并**禁用本次会话的持久化**，不会覆盖未知数据；单个非法画布条目会被跳过并告警，合法条目照常加载
 - 执行器证据门禁：`electrical` 阶段由 Heimdall 真实调用 Thor 的 ERC/DRC，`mechanical` 阶段真实调用 Magni 的 STEP 几何检查；失败阻断推进并自动生成 `Critical` 热点
 - 执行器服务按 key 解析：`hermodElectrical`（Thor）与 `hermodMechanical`（Magni），Heimdall 不 import 下游源码，只校验统一证据信封
+- 设计树（Design Tree）：`CanvasSnapshot.tree` 以「树形功能卡 + 类型化依赖边」组织工程建议，17 张卡/10 条连接的确定性模板从提案契约生成；结构校验覆盖唯一根、父子环、重复 ID 与端口引用
+- 设计树编辑：`tree.move`（改父级/排序，禁止根移动与移入后代）、`tree.connect`/`tree.disconnect`（端口类型/方向校验）、`tree.card.status`（Proposed ↔ Accepted/Rejected）；`cardReadiness` 按父卡片与入边状态计算就绪/阻塞原因
 
 ## 与 DSH 平台的契约
 
@@ -48,6 +50,8 @@ interface CanvasSnapshot {
   graph: { slots: CanvasSlot[]; modules: CanvasModule[] }
   decisionNodes: DecisionNode[]
   riskHotspots: RiskHotspot[]
+  gateReports: CanvasGateReport[]
+  tree?: DesignTree
   history: CanvasHistoryEntry[]
   createdAt: string
   updatedAt: string
@@ -61,6 +65,13 @@ interface CanvasSnapshot {
 - **设计图**：`graph` 保存槽位与已放置模块；拖放模块、应用修订都会 `revision + 1` 并把 `Accepted` / `Rejected` 打回 `Draft`。每个写操作接受可选的 `expectedRevision`，版本不一致返回 `CANVAS_REVISION_CONFLICT`。
 - **修订 diff**：`revise` 在合并契约后返回 `changes[{path,before,after}]`，供 UI 展示变更后再重新校验。
 - **证据卡**：`gateReports` 按阶段保存最近一次门禁的 `checks`（tool / passed / library_version / errors / evidence / details）与门禁证据，供画布跨会话展示。
+- **设计树**：`tree` 保存 `{rootId,cards,edges,source}`。卡片带 `kind`（function/interface/selection/electrical/mechanical/code/test/risk）、`status`（Proposed → … → Frozen）、端口（power/data/mechanical）与卡片契约；`edges` 表达 depends/provides/interface/mechanical，端口引用必须存在于两端卡片。`designTreeErrors` 是确定性结构校验，非法树不会落盘。
+
+## 设计树生成
+
+`HermodCanvasService.proposeTree(canvasId, proposal?, expectedRevision?)` 从契约 `requirement`（可由显式 `proposal` 覆盖）读取需求，调用 `createDesignTree` 生成确定性模板：根功能卡下分「供电与能源 / 主控与感知 / 人机交互 / 结构与装配 / 固件与逻辑」，并建立 5V/3.3V 供电、I2C/UART、机械装配与测试依赖边。生成结果通过 `CanvasStore.attachTree` 写入 `tree`，`revision + 1`，`Accepted` / `Rejected` 自动打回 `Draft`，同时发出 `revised` 画布事件供 Kvasir 留痕。相同需求生成相同骨架，便于后续编辑产生可审阅的 diff。
+
+设计树编辑是纯函数 + 原子写回：`moveCard` 改父级/顺序并重排兄弟 `order`，拒绝根移动、自指与移入后代；`connectCards` 校验边类型（provides→power / interface→data / mechanical→mechanical）、端口存在性与方向（源不得为 in、目标不得为 out），重复连接拒绝；`disconnectEdge` 删除指定连接；`setCardStatus` 只允许显式状态迁移（Proposed → Accepted/Rejected，Accepted/Rejected → Proposed）。`cardReadiness` 返回 `{ready,blockers}`：父卡片与所有入边的源卡片必须处于 Accepted/Verified/Frozen，否则给出可读阻塞原因。
 
 ## 画布服务与 Web RPC
 
@@ -68,7 +79,9 @@ Heimdall 通过 `ctx.provide('hermodCanvas', ...)` 暴露 `HermodCanvasService`�
 
 - 鉴权复用 `ctx.connection.admit()`：浏览器必须持有登录 token 交换出的 Cookie，未认证请求在进入画布逻辑前返回 401/403。
 - 协议是 DSH 的 JSON-RPC 信封：`{type:'client-request', rpcId, method, payload}` → `{type:'server-response', rpcId, result}`。
-- 端点（客户端 Method 前缀 `canvas.`）：`list`、`get`、`open`、`revise`、`answer`、`assign`、`remove`、`hotspot`、`impact`、`gate`、`mesh`、`schematic`。
+- 端点（客户端 Method 前缀 `canvas.`）：`list`、`get`、`open`、`tree.propose`、`tree.move`、`tree.connect`、`tree.disconnect`、`tree.card.status`、`revise`、`answer`、`assign`、`remove`、`hotspot`、`impact`、`gate`、`mesh`、`schematic`。
+- `tree.propose({canvasId,proposal?,expectedRevision?})` 生成或重建设计树并返回带 `tree` 的最新快照；结构性错误返回 `CANVAS_TREE_INVALID`。
+- `tree.move({canvasId,cardId,parentId,index?})`、`tree.connect({canvasId,from,to,kind,fromPort?,toPort?,label?})`、`tree.disconnect({canvasId,edgeId})`、`tree.card.status({canvasId,cardId,status})` 都支持 `expectedRevision`，写回后 `revision + 1` 并打回 `Draft`。
 - `gate({canvasId,stage,contract?})` 与 `hermod_advance_stage` 共用 `runStageGate`：执行契约门禁与 Thor/Magni 证据检查，把最新报告写入 `canvas.gateReports`（每阶段保留一条），并返回 `{result,canvas,report}`。
 - `mesh({canvasId,stepPath?,parts?,tolerance?,maxTriangles?})` 从契约 `stepPath` 或 `parts` 读取 STEP，调用 Magni 的 `exportMesh` 细分真实 BRep 几何，返回扁平顶点/索引/包围盒与逐部件偏移；Magni 缺失或网格导出失败返回 `CANVAS_MESH_UNAVAILABLE`。
 - `schematic({canvasId,schematicPath?})` 从契约 `schematicPath`（或显式参数）调用 Thor 的 `exportSchematic`，读取生成的 SVG 并返回 `{svg,svgPath,svgBytes,components,nets,componentCount,netCount,wireCount,wires,pins,truncated,geometryTruncated,libraryVersion}`；SVG 上限 2 MB，Thor 缺失、导出失败或文件不可读返回 `CANVAS_SCHEMATIC_UNAVAILABLE`。`wires` 是已分配网络的导线线段，`pins` 是符号引脚坐标、UUID 与该引脚所在网络；画布按网表 `nodes[].ref` 匹配 `<desc>` 参考位号，按 `wires` 坐标匹配 SVG 导线路径，并用 `pins[].uuid` / `ref+pin` 对齐 ERC/DRC item 做引脚级标记。ERC/DRC 证据的 `details.violations[].refs/nets/items` 让证据卡「定位原理图」直接高亮违规元件、网络与具体引脚。

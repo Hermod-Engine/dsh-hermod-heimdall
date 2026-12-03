@@ -7,6 +7,13 @@ import {
   RISK_LEVELS,
 } from './canvas.js'
 import { DESIGN_STAGES } from './stages.js'
+import {
+  DESIGN_CARD_KINDS,
+  DESIGN_CARD_STATUSES,
+  DESIGN_EDGE_KINDS,
+  DESIGN_PORT_DIRECTIONS,
+  DESIGN_PORT_KINDS,
+} from './design-tree.js'
 
 export const DECISION_NODE_SCHEMA = {
   type: 'object',
@@ -214,6 +221,69 @@ export const GATE_REPORT_SCHEMA = {
   },
 } as const satisfies ValueSchemaSpec
 
+const DESIGN_PORT_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    id: { type: 'string', required: true },
+    kind: { type: 'string', required: true, enum: DESIGN_PORT_KINDS },
+    direction: { type: 'string', required: true, enum: DESIGN_PORT_DIRECTIONS },
+    label: { type: 'string' },
+  },
+} as const
+
+const DESIGN_CARD_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    id: { type: 'string', required: true },
+    parentId: { required: true, oneOf: [{ type: 'null' }, { type: 'string' }] },
+    kind: { type: 'string', required: true, enum: DESIGN_CARD_KINDS },
+    title: { type: 'string', required: true },
+    summary: { type: 'string' },
+    contract: { type: 'object', required: true, additionalProperties: true },
+    ports: { type: 'array', required: true, items: DESIGN_PORT_SCHEMA },
+    status: { type: 'string', required: true, enum: DESIGN_CARD_STATUSES },
+    order: { type: 'number', required: true },
+  },
+} as const
+
+const DESIGN_EDGE_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    id: { type: 'string', required: true },
+    from: { type: 'string', required: true },
+    to: { type: 'string', required: true },
+    kind: { type: 'string', required: true, enum: DESIGN_EDGE_KINDS },
+    fromPort: { type: 'string' },
+    toPort: { type: 'string' },
+    label: { type: 'string' },
+  },
+} as const
+
+export const DESIGN_TREE_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    rootId: { type: 'string', required: true },
+    cards: { type: 'array', required: true, items: DESIGN_CARD_SCHEMA },
+    edges: { type: 'array', required: true, items: DESIGN_EDGE_SCHEMA },
+    source: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        name: { type: 'string' },
+        form: { type: 'string' },
+        power: { type: 'string' },
+        interfaces: { type: 'string' },
+        environment: { type: 'string' },
+        cost: { type: 'string' },
+      },
+    },
+  },
+} as const
+
 export const CANVAS_SNAPSHOT_SCHEMA = {
   type: 'object',
   additionalProperties: false,
@@ -241,6 +311,7 @@ export const CANVAS_SNAPSHOT_SCHEMA = {
       required: true,
       items: GATE_REPORT_SCHEMA,
     },
+    tree: DESIGN_TREE_SCHEMA,
     history: {
       type: 'array',
       required: true,

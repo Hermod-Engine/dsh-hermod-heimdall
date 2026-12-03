@@ -11,6 +11,7 @@ import { randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { DESIGN_STAGES, type DesignStage } from './stages.js'
+import { designTreeErrors, type DesignTree } from './design-tree.js'
 
 const STORE_VERSION = 'hermod-canvases@1'
 
@@ -151,6 +152,7 @@ export const CANVAS_HISTORY_REASONS = [
   'hotspot-marked',
   'gate-run',
   'graph-updated',
+  'tree-updated',
   'revised',
   'proposed',
   'accepted',
@@ -179,6 +181,8 @@ export interface CanvasSnapshot {
   riskHotspots: RiskHotspot[]
   /** Latest deterministic gate report per stage, for evidence cards. */
   gateReports: CanvasGateReport[]
+  /** Engineering suggestion tree; absent until the proposal is decomposed. */
+  tree?: DesignTree
   history: CanvasHistoryEntry[]
   createdAt: string
   updatedAt: string
@@ -239,6 +243,7 @@ export type CanvasErrorCode =
   | 'CANVAS_GATE_UNAVAILABLE'
   | 'CANVAS_MESH_UNAVAILABLE'
   | 'CANVAS_SCHEMATIC_UNAVAILABLE'
+  | 'CANVAS_TREE_INVALID'
   | 'CANVAS_INVALID_INPUT'
   | 'CANVAS_STORE_INVALID'
 
@@ -532,6 +537,32 @@ export class CanvasStore {
       from: canvas.state,
       to: canvas.state,
     })
+    this.#persist()
+    return clone(canvas)
+  }
+
+  /** Attach or replace the engineering suggestion tree. */
+  attachTree(
+    canvasId: string,
+    tree: DesignTree,
+    expectedRevision?: number,
+  ): CanvasSnapshot {
+    const canvas = this.#require(canvasId)
+    this.#checkRevision(canvas, expectedRevision)
+    const errors = designTreeErrors(tree)
+    if (errors.length > 0) {
+      throw new CanvasError(
+        'CANVAS_TREE_INVALID',
+        `Invalid design tree: ${errors.join('; ')}.`,
+      )
+    }
+
+    const at = this.#now()
+    this.#reopen(canvas, at)
+    canvas.tree = clone(tree)
+    canvas.revision += 1
+    canvas.updatedAt = at
+    canvas.history.push({ at, reason: 'tree-updated', from: canvas.state, to: canvas.state })
     this.#persist()
     return clone(canvas)
   }
@@ -1213,12 +1244,17 @@ function parseSnapshot(raw: unknown): CanvasSnapshot | undefined {
   ) {
     return undefined
   }
+  const tree =
+    raw.tree !== undefined && designTreeErrors(raw.tree).length === 0
+      ? (raw.tree as DesignTree)
+      : undefined
   return {
     ...(raw as unknown as CanvasSnapshot),
     graph: isCanvasGraph(raw.graph) ? raw.graph : { slots: [], modules: [] },
     gateReports: Array.isArray(raw.gateReports)
       ? (raw.gateReports as CanvasGateReport[])
       : [],
+    ...(tree === undefined ? {} : { tree }),
   }
 }
 

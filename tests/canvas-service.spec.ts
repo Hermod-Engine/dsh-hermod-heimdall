@@ -438,3 +438,136 @@ describe('hermod_revise_proposal tool', () => {
     expect(store.get(canvas.id).contract.power).toBe('USB-C PD')
   })
 })
+
+describe('DesignTree proposal', () => {
+  const REQUIREMENT = {
+    name: '便携式环境监测器',
+    form: '掌上设备',
+    power: 'USB-C 供电',
+    interfaces: 'USB-C × 1',
+    environment: '室内',
+    cost: '≤ ¥300',
+  }
+
+  it('generates a suggestion tree and reopens an accepted canvas', async () => {
+    const store = makeStore()
+    const canvas = store.open({ stage: 'proposal' })
+    store.setContract(canvas.id, { requirement: REQUIREMENT })
+    store.propose(canvas.id)
+    store.accept(canvas.id)
+    const service = new HermodCanvasService(store)
+
+    const next = service.proposeTree(canvas.id, undefined, store.get(canvas.id).revision)
+    expect(next.state).toBe('Draft')
+    expect(next.tree?.cards).toHaveLength(17)
+    expect(next.tree?.edges).toHaveLength(10)
+    expect(next.tree?.source?.name).toBe(REQUIREMENT.name)
+    expect(next.history.at(-1)?.reason).toBe('tree-updated')
+
+    const dispatched = await dispatchCanvas(service, 'tree.propose', {
+      canvasId: canvas.id,
+      proposal: { name: '覆盖后的提案' },
+    })
+    expect(dispatched.ok).toBe(true)
+    if (!dispatched.ok) return
+    const updated = dispatched.value as { tree?: { source?: { name?: string } } }
+    expect(updated.tree?.source?.name).toBe('覆盖后的提案')
+  })
+
+  it('rejects a structurally invalid tree before writing', () => {
+    const store = makeStore()
+    const canvas = store.open({ stage: 'proposal' })
+    const tree = {
+      rootId: 'a',
+      cards: [
+        {
+          id: 'a',
+          parentId: null,
+          kind: 'function',
+          title: 'root',
+          contract: {},
+          ports: [],
+          status: 'Proposed',
+          order: 0,
+        },
+        {
+          id: 'a',
+          parentId: 'a',
+          kind: 'function',
+          title: 'duplicate',
+          contract: {},
+          ports: [],
+          status: 'Proposed',
+          order: 1,
+        },
+      ],
+      edges: [],
+    }
+    expect(() => store.attachTree(canvas.id, tree as never)).toThrowError(CanvasError)
+    expect(store.get(canvas.id).tree).toBeUndefined()
+  })
+})
+
+describe('DesignTree editing endpoints', () => {
+  it('moves, connects and accepts cards through the canvas dispatcher', async () => {
+    const store = makeStore()
+    const canvas = store.open({ stage: 'proposal' })
+    store.setContract(canvas.id, {
+      requirement: { name: '编辑端点测试', power: 'USB-C' },
+    })
+    const service = new HermodCanvasService(store)
+    const withTree = service.proposeTree(canvas.id)
+    const tree = withTree.tree!
+    const root = tree.cards.find((card) => card.id === tree.rootId)!
+    const power = tree.cards.find((card) => card.title === '供电与能源')!
+    const mcu = tree.cards.find((card) => card.title === '主控单元')!
+
+    const moved = await dispatchCanvas(service, 'tree.move', {
+      canvasId: canvas.id,
+      cardId: mcu.id,
+      parentId: power.id,
+      index: 0,
+    })
+    expect(moved.ok).toBe(true)
+    if (!moved.ok) return
+    const movedCanvas = moved.value as { tree?: { cards: { id: string; parentId: string | null }[] } }
+    expect(movedCanvas.tree?.cards.find((card) => card.id === mcu.id)?.parentId).toBe(power.id)
+
+    const connected = await dispatchCanvas(service, 'tree.connect', {
+      canvasId: canvas.id,
+      from: power.id,
+      to: root.id,
+      kind: 'depends',
+      label: '供电依赖',
+    })
+    expect(connected.ok).toBe(true)
+    if (!connected.ok) return
+    const connectedCanvas = connected.value as { tree?: { edges: { from: string; to: string }[] } }
+    expect(
+      connectedCanvas.tree?.edges.some(
+        (edge) => edge.from === power.id && edge.to === root.id,
+      ),
+    ).toBe(true)
+
+    const accepted = await dispatchCanvas(service, 'tree.card.status', {
+      canvasId: canvas.id,
+      cardId: root.id,
+      status: 'Accepted',
+    })
+    expect(accepted.ok).toBe(true)
+    if (!accepted.ok) return
+    const acceptedCanvas = accepted.value as {
+      tree?: { cards: { id: string; status: string }[] }
+    }
+    expect(acceptedCanvas.tree?.cards.find((card) => card.id === root.id)?.status).toBe(
+      'Accepted',
+    )
+
+    const invalid = await dispatchCanvas(service, 'tree.card.status', {
+      canvasId: canvas.id,
+      cardId: root.id,
+      status: 'Frozen',
+    })
+    expect(invalid).toMatchObject({ ok: false, error: { code: 'CANVAS_TREE_INVALID' } })
+  })
+})
