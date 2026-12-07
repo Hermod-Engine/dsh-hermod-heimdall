@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { aggregateBom, bomCompleteness } from '../src/bom.js'
+import { aggregateBom, bomCompleteness, bomCsv } from '../src/bom.js'
 import type { DesignTree } from '../src/design-tree.js'
 import type { DesignSelection } from '../src/selection.js'
 
@@ -112,5 +112,41 @@ describe('BOM rollup', () => {
     expect(result.passed).toBe(true)
     expect(result.errors).toEqual([])
     expect(result.warnings[0]).toMatchObject({ code: 'BOM_INSUFFICIENT_STOCK' })
+  })
+
+  it('carries alternates into the rollup and deterministic CSV export', () => {
+    const withAlternate = tree()
+    withAlternate.cards[1]!.alternates = [
+      {
+        candidateId: 'lcsc_C2040',
+        mpn: 'RP2040',
+        manufacturer: 'Raspberry Pi',
+        selectionType: 'compute.mcu',
+        source: 'lcsc',
+        reason: '缺货替代',
+        addedAt: '2026-12-07T00:00:00.000Z',
+      },
+    ]
+    const aggregate = aggregateBom(withAlternate, {})
+    const esp = aggregate.rows.find((row) => row.mpn === 'ESP32-S3-WROOM-1-N8R8')!
+    expect(esp.alternates).toEqual([
+      {
+        mpn: 'RP2040',
+        manufacturer: 'Raspberry Pi',
+        cardId: 'u',
+        cardTitle: '主控单元',
+        source: 'lcsc',
+      },
+    ])
+
+    const exported = bomCsv(aggregate, '2026-12-07T08:00:00.000Z')
+    expect(exported.filename).toBe('hermod-bom-2026-12-07.csv')
+    expect(exported.rowCount).toBe(1)
+    expect(exported.bytes).toBeGreaterThan(0)
+    const lines = exported.csv.trim().split('\n')
+    expect(lines[0]).toContain('"Alternates"')
+    expect(lines[1]).toContain('"ESP32-S3-WROOM-1-N8R8"')
+    expect(lines[1]).toContain('RP2040 (Raspberry Pi) [主控单元]')
+    expect(lines[1]).toContain('"INSUFFICIENT_STOCK"')
   })
 })

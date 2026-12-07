@@ -22,6 +22,15 @@ export interface BomConstraintIssue {
   reasons: string[]
 }
 
+/** A fallback part registered next to one card's primary selection. */
+export interface BomAlternate {
+  mpn: string
+  manufacturer: string
+  cardId: string
+  cardTitle: string
+  source: string
+}
+
 export interface BomRow {
   key: string
   mpn: string
@@ -33,6 +42,8 @@ export interface BomRow {
   offers: SelectionOffer[]
   locked: boolean
   risks: string[]
+  /** Alternate parts kept beside the primary selection for procurement. */
+  alternates: BomAlternate[]
   /** Bound selections that no longer satisfy their card constraints. */
   constraintIssues: BomConstraintIssue[]
 }
@@ -72,6 +83,13 @@ export interface BomCompleteness {
   errors: BomIssue[]
   warnings: BomIssue[]
   aggregate: BomAggregate
+}
+
+export interface BomExport {
+  filename: string
+  rowCount: number
+  bytes: number
+  csv: string
 }
 
 interface ContractRow {
@@ -187,6 +205,7 @@ export function aggregateBom(
         offers: [],
         locked: selection.locked,
         risks: [],
+        alternates: [],
         constraintIssues: [],
       }
       rows.set(key, row)
@@ -197,6 +216,24 @@ export function aggregateBom(
     if (!row.sources.includes(selection.source)) row.sources.push(selection.source)
     row.locked = row.locked && selection.locked
     for (const offer of selection.offers) mergeOffer(row, offer)
+    for (const alternate of card.alternates ?? []) {
+      if (
+        row.alternates.some(
+          (entry) =>
+            entry.mpn.toLowerCase() === alternate.mpn.toLowerCase() &&
+            entry.manufacturer.toLowerCase() === alternate.manufacturer.toLowerCase(),
+        )
+      ) {
+        continue
+      }
+      row.alternates.push({
+        mpn: alternate.mpn,
+        manufacturer: alternate.manufacturer,
+        cardId: card.id,
+        cardTitle: card.title,
+        source: alternate.source,
+      })
+    }
     // Selections bound before M17-B have no attribute snapshot; those stay
     // unchecked rather than being flagged as violations on every BOM read.
     if (selection.attributes !== undefined) {
@@ -246,6 +283,7 @@ export function aggregateBom(
       offers: [],
       locked: true,
       risks: [],
+      alternates: [],
       constraintIssues: [],
     }
     const offer = offerFromContract(entry)
@@ -339,4 +377,75 @@ export function bomCompleteness(aggregate: BomAggregate): BomCompleteness {
     }
   }
   return { passed: errors.length === 0, errors, warnings, aggregate }
+}
+
+function csvCell(value: string | number | boolean | undefined): string {
+  const text = value === undefined ? '' : String(value)
+  return `"${text.replace(/"/g, '""')}"`
+}
+
+/**
+ * Deterministic procurement CSV. It carries alternates and constraint
+ * reasons so a buyer can act on the same evidence the canvas shows.
+ */
+export function bomCsv(
+  aggregate: BomAggregate,
+  generatedAt = new Date().toISOString(),
+): BomExport {
+  const header = [
+    'MPN',
+    'Manufacturer',
+    'Quantity',
+    'Cards',
+    'Sources',
+    'Supplier',
+    'UnitPrice',
+    'Currency',
+    'Stock',
+    'MOQ',
+    'LeadTimeDays',
+    'Locked',
+    'Risks',
+    'ConstraintIssues',
+    'Alternates',
+  ]
+  const lines = [header.map(csvCell).join(',')]
+  for (const row of aggregate.rows) {
+    const offer = row.offers[0]
+    lines.push(
+      [
+        row.mpn,
+        row.manufacturer,
+        row.quantity,
+        row.cardTitles.join('; '),
+        row.sources.join('; '),
+        offer?.supplier,
+        offer?.unitPrice,
+        offer?.currency,
+        offer?.stock,
+        offer?.moq,
+        offer?.leadTimeDays,
+        row.locked,
+        row.risks.join('; '),
+        row.constraintIssues
+          .map((issue) => `${issue.cardTitle}: ${issue.reasons.join(' / ')}`)
+          .join('; '),
+        row.alternates
+          .map(
+            (alternate) =>
+              `${alternate.mpn} (${alternate.manufacturer}) [${alternate.cardTitle}]`,
+          )
+          .join('; '),
+      ]
+        .map(csvCell)
+        .join(','),
+    )
+  }
+  const csv = `${lines.join('\n')}\n`
+  return {
+    filename: `hermod-bom-${generatedAt.slice(0, 10)}.csv`,
+    rowCount: aggregate.rows.length,
+    bytes: Buffer.byteLength(csv, 'utf8'),
+    csv,
+  }
 }

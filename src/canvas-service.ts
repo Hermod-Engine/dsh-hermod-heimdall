@@ -77,8 +77,10 @@ import {
 import {
   aggregateBom,
   bomCompleteness,
+  bomCsv,
   type BomAggregate,
   type BomCompleteness,
+  type BomExport,
 } from './bom.js'
 import {
   confirmSuggestion,
@@ -821,6 +823,13 @@ export interface CanvasService {
     mpn: string,
     expectedRevision?: number,
   ): CanvasSnapshot
+  /** Promote an alternate to primary after re-checking candidate constraints. */
+  promoteAlternate(
+    canvasId: string,
+    cardId: string,
+    mpn: string,
+    expectedRevision?: number,
+  ): Promise<CanvasSnapshot>
   /** Lock or unlock the primary selection; locked selections cannot be replaced. */
   setSelectionLock(
     canvasId: string,
@@ -840,6 +849,8 @@ export interface CanvasService {
   bom(canvasId: string): BomAggregate
   /** Deterministic procurement completeness gate over the BOM rollup. */
   bomCompleteness(canvasId: string): BomCompleteness
+  /** Deterministic CSV export of the current procurement rollup. */
+  bomExport(canvasId: string): BomExport
   debugCases(canvasId: string): DebugCase[]
   reportDebug(
     canvasId: string,
@@ -1689,6 +1700,116 @@ export class HermodCanvasService implements CanvasService {
     )
   }
 
+  async promoteAlternate(
+    canvasId: string,
+    cardId: string,
+    mpn: string,
+    expectedRevision?: number,
+  ): Promise<CanvasSnapshot> {
+    const canvas = this.#store.get(canvasId)
+    const card = canvas.tree?.cards.find((entry) => entry.id === cardId)
+    if (card === undefined) {
+      throw new CanvasError('CANVAS_TREE_INVALID', `Canvas ${canvasId} has no card ${cardId}.`)
+    }
+    if (card.selection === undefined) {
+      throw new CanvasError('CANVAS_SELECTION_INVALID', 'bind a primary selection first')
+    }
+    if (card.selection.locked) {
+      throw new CanvasError(
+        'CANVAS_SELECTION_INVALID',
+        'primary selection is locked; unlock it before promoting an alternate',
+      )
+    }
+    const alternate = (card.alternates ?? []).find(
+      (entry) => entry.mpn.toLowerCase() === mpn.toLowerCase(),
+    )
+    if (alternate === undefined) {
+      throw new CanvasError(
+        'CANVAS_SELECTION_INVALID',
+        `card ${cardId} has no alternate ${mpn}`,
+      )
+    }
+    const outcome = await this.candidates(canvasId, {
+      cardId,
+      mpn: alternate.mpn,
+      limit: 20,
+    })
+    const match =
+      outcome.candidates.find(
+        (candidate) =>
+          candidate.mpn.toLowerCase() === alternate.mpn.toLowerCase() &&
+          candidate.manufacturer.toLowerCase() === alternate.manufacturer.toLowerCase(),
+      ) ??
+      outcome.candidates.find(
+        (candidate) => candidate.mpn.toLowerCase() === alternate.mpn.toLowerCase(),
+      )
+    if (match === undefined) {
+      throw new CanvasError(
+        'CANVAS_SELECTION_INVALID',
+        `No candidate details for alternate ${alternate.mpn}; re-add it from the candidate pool.`,
+      )
+    }
+    if (match.eligibility !== undefined && !match.eligibility.eligible) {
+      const reasons = [
+        ...match.eligibility.missingAttributes.map((attribute) => `缺少属性 ${attribute}`),
+        ...match.eligibility.missingPorts.map((port) => `缺少端口 ${port}`),
+        ...match.eligibility.unmetConstraints.map(
+          (entry) => `${entry.attribute} ${entry.reason}`,
+        ),
+      ]
+      throw new CanvasError(
+        'CANVAS_SELECTION_INVALID',
+        `alternate ${alternate.mpn} fails selection constraints: ${reasons.join('；')}`,
+      )
+    }
+    const at = new Date().toISOString()
+    return this.#updateTree(
+      canvasId,
+      (tree) => {
+        const current = tree.cards.find((entry) => entry.id === cardId)
+        if (current === undefined) throw new Error(`unknown card ${cardId}`)
+        if (current.selection === undefined) {
+          throw new Error('bind a primary selection first')
+        }
+        if (current.selection.locked) {
+          throw new Error('primary selection is locked; unlock it before promoting an alternate')
+        }
+        const alternates = current.alternates ?? []
+        const index = alternates.findIndex(
+          (entry) => entry.mpn.toLowerCase() === mpn.toLowerCase(),
+        )
+        if (index < 0) throw new Error(`card ${cardId} has no alternate ${mpn}`)
+        const previous = current.selection
+        current.selection = selectionFromCandidate(
+          match,
+          previous.selectionType,
+          previous.quantity,
+          at,
+          `替代料晋升：${alternate.mpn}`,
+        )
+        current.alternates = alternates.filter((_, position) => position !== index)
+        if (
+          !current.alternates.some(
+            (entry) => entry.mpn.toLowerCase() === previous.mpn.toLowerCase(),
+          )
+        ) {
+          current.alternates.push({
+            candidateId: previous.candidateId,
+            mpn: previous.mpn,
+            manufacturer: previous.manufacturer,
+            selectionType: previous.selectionType,
+            source: previous.source,
+            reason: '原主选型',
+            addedAt: at,
+          })
+        }
+        return tree
+      },
+      `已将替代料 ${alternate.mpn} 设为主选型。`,
+      expectedRevision,
+    )
+  }
+
   setSelectionLock(
     canvasId: string,
     cardId: string,
@@ -1750,6 +1871,10 @@ export class HermodCanvasService implements CanvasService {
 
   bomCompleteness(canvasId: string): BomCompleteness {
     return bomCompleteness(this.bom(canvasId))
+  }
+
+  bomExport(canvasId: string): BomExport {
+    return bomCsv(this.bom(canvasId))
   }
 
   debugCases(canvasId: string): DebugCase[] {
@@ -2123,6 +2248,11 @@ export async function dispatchCanvas(
           ok: true,
           value: service.bomCompleteness(readString(input, 'canvasId')) as unknown as JsonValue,
         }
+      case 'bom.export':
+        return {
+          ok: true,
+          value: service.bomExport(readString(input, 'canvasId')) as unknown as JsonValue,
+        }
       case 'firmware.check': {
         const outcome = service.firmwareCheck(
           readString(input, 'canvasId'),
@@ -2177,6 +2307,15 @@ export async function dispatchCanvas(
       }
       case 'selection.alternate.remove': {
         const canvas = service.removeAlternate(
+          readString(input, 'canvasId'),
+          readString(input, 'cardId'),
+          readString(input, 'mpn'),
+          readOptionalNumber(input, 'expectedRevision'),
+        )
+        return { ok: true, value: canvas as unknown as JsonValue }
+      }
+      case 'selection.alternate.promote': {
+        const canvas = await service.promoteAlternate(
           readString(input, 'canvasId'),
           readString(input, 'cardId'),
           readString(input, 'mpn'),

@@ -490,11 +490,13 @@ export function apply(ctx: Context, config: Config): void {
   )
 }
 
-export { aggregateBom, bomCompleteness } from './bom.js'
+export { aggregateBom, bomCompleteness, bomCsv } from './bom.js'
 export type {
   BomAggregate,
+  BomAlternate,
   BomCompleteness,
   BomCostTotal,
+  BomExport,
   BomIssue,
   BomMissingSelection,
   BomRow,

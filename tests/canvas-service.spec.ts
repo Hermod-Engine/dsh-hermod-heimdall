@@ -599,14 +599,24 @@ describe('selection candidates and binding', () => {
     source: 'lcsc',
   }
 
+  const alternateCandidate = {
+    ...candidate,
+    id: 'lcsc_C2040',
+    mpn: 'RP2040',
+    manufacturer: 'Raspberry Pi',
+    attributes: { ...candidate.attributes, package: 'QFN-56' },
+  }
+
   function makeService(seen: unknown[]): { service: HermodCanvasService; store: CanvasStore } {
     const store = makeStore()
     const service = new HermodCanvasService(store, {
       runCandidates: async (input) => {
         seen.push(input)
+        const candidates =
+          input.mpn?.toLowerCase() === 'rp2040' ? [alternateCandidate] : [candidate]
         return {
-          candidates: [candidate],
-          count: 1,
+          candidates,
+          count: candidates.length,
           contractBomRows: input.bom.length,
           libraryVersion: 'mimir-candidates@0.1.0',
         }
@@ -716,6 +726,54 @@ describe('selection candidates and binding', () => {
     expect(
       removed.tree!.cards.find((card) => card.id === mcu.id)?.alternates,
     ).toEqual([])
+  })
+
+  it('promotes an alternate only after re-checking candidate constraints', async () => {
+    const seen: unknown[] = []
+    const { service, store } = makeService(seen)
+    const canvas = store.open({ stage: 'sourcing' })
+    const withTree = service.proposeTree(canvas.id)
+    const mcu = withTree.tree!.cards.find((card) => card.title === '主控单元')!
+
+    service.bindSelection(canvas.id, { cardId: mcu.id, candidate, quantity: 2 })
+    service.addAlternate(canvas.id, {
+      cardId: mcu.id,
+      candidate: alternateCandidate,
+      reason: '缺货替代',
+    })
+    await expect(service.promoteAlternate(canvas.id, mcu.id, 'RP2040')).rejects.toThrow(
+      /locked/,
+    )
+
+    service.setSelectionLock(canvas.id, mcu.id, false)
+    const promoted = await service.promoteAlternate(canvas.id, mcu.id, 'RP2040')
+    const card = promoted.tree!.cards.find((entry) => entry.id === mcu.id)!
+    expect(card.selection).toMatchObject({
+      mpn: 'RP2040',
+      manufacturer: 'Raspberry Pi',
+      quantity: 2,
+    })
+    expect(card.alternates).toEqual([
+      expect.objectContaining({ mpn: 'ESP32-S3-WROOM-1-N8R8', reason: '原主选型' }),
+    ])
+    expect(seen.some((entry) => (entry as { mpn?: string }).mpn === 'RP2040')).toBe(true)
+
+    await expect(service.promoteAlternate(canvas.id, mcu.id, 'ESP32-S3-WROOM-1-N8R8')).rejects.toThrow(
+      /locked/,
+    )
+
+    const exported = service.bomExport(canvas.id)
+    expect(exported.rowCount).toBe(1)
+    expect(exported.csv).toContain('RP2040')
+    const dispatchedExport = await dispatchCanvas(service, 'bom.export', {
+      canvasId: canvas.id,
+    })
+    expect(dispatchedExport.ok).toBe(true)
+    if (dispatchedExport.ok) {
+      expect((dispatchedExport.value as { filename: string }).filename).toMatch(
+        /^hermod-bom-\d{4}-\d{2}-\d{2}\.csv$/,
+      )
+    }
   })
 
   it('rejects selection calls when Mimir is not mounted', async () => {
