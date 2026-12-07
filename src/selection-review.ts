@@ -79,7 +79,13 @@ export interface SelectionReviewSource {
   kind: UpgradeKind
 }
 
-export type SelectionReviewChoice = 'keep' | 'switch' | 'defer' | 'custom' | 'undo'
+export type SelectionReviewChoice =
+  | 'keep'
+  | 'switch'
+  | 'defer'
+  | 'custom'
+  | 'undo'
+  | 'sync'
 
 /** One persisted selection-review audit entry on a card contract. */
 export interface SelectionReviewRecord {
@@ -109,7 +115,7 @@ export function readSelectionReviews(value: unknown): SelectionReviewRecord[] {
       typeof entry.cardId !== 'string' ||
       typeof entry.choice !== 'string' ||
       typeof entry.reviewedAt !== 'string' ||
-      !['keep', 'switch', 'defer', 'custom', 'undo'].includes(entry.choice)
+      !['keep', 'switch', 'defer', 'custom', 'undo', 'sync'].includes(entry.choice)
     ) {
       continue
     }

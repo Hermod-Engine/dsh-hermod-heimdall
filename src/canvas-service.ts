@@ -550,6 +550,45 @@ export interface SelectionReviewCompareOutcome {
   }
 }
 
+/** One card-level action in a cross-canvas replay plan. */
+export interface SelectionReplayAction {
+  key: string
+  cardId: string
+  sourceCardId: string
+  title: string
+  action: 'copy' | 'skip'
+  reason?: string
+  previousMpn?: string
+  sourceMpn: string
+  copySelection: boolean
+  copyAlternates: boolean
+  alternateCount: number
+}
+
+export interface SelectionReplayPlan {
+  sourceCanvasId: string
+  targetCanvasId: string
+  sourceRevision: number
+  targetRevision: number
+  actions: SelectionReplayAction[]
+  summary: {
+    matched: number
+    copyable: number
+    skipped: number
+  }
+}
+
+export interface SelectionReplayOutcome {
+  snapshot: CanvasSnapshot
+  applied: {
+    cardId: string
+    title: string
+    previousMpn?: string
+    selectedMpn: string
+  }[]
+  skipped: SelectionReplayAction[]
+}
+
 /** Minimal candidate payload accepted when binding a selection. */
 export interface SelectionCandidateInput {
   id: string
@@ -1132,6 +1171,18 @@ export interface CanvasService {
   ): Promise<SelectionReviewUndoBatchOutcome>
   /** Read-only comparison of review state across canvases. */
   compareSelectionReviews(canvasIds: readonly string[]): SelectionReviewCompareOutcome
+  /** Read-only plan for replaying one canvas's selections onto another. */
+  planSelectionReplay(
+    targetCanvasId: string,
+    sourceCanvasId: string,
+    input?: { cardIds?: string[] },
+  ): SelectionReplayPlan
+  /** Replay copyable selections from the source canvas, all-or-none with CAS. */
+  applySelectionReplay(
+    targetCanvasId: string,
+    input: { sourceCanvasId: string; cardIds?: string[] },
+    expectedRevision?: number,
+  ): SelectionReplayOutcome
   removeModule(canvasId: string, moduleId: string, expectedRevision?: number): CanvasSnapshot
   /** Aggregate selected parts and locked contract BOM rows. */
   bom(canvasId: string): BomAggregate
@@ -3190,6 +3241,300 @@ export class HermodCanvasService implements CanvasService {
     }
   }
 
+  /** Deterministic card key shared by comparison and replay. */
+  #replayKey(title: string, selectionType: string | undefined): string {
+    return `${title}\u0000${selectionType ?? ''}`
+  }
+
+  /**
+   * Build a replay plan without mutating anything. A source card is copyable
+   * when the target has a matching card (same title and selection type), the
+   * target primary is unlocked, the source selection snapshot satisfies the
+   * target card's selection type and hard constraints, and the result would
+   * actually change something.
+   */
+  #replayPlan(
+    targetCanvasId: string,
+    sourceCanvasId: string,
+    cardIds?: readonly string[],
+  ): {
+    plan: SelectionReplayPlan
+    sources: Map<
+      string,
+      { card: DesignCard; selection: DesignSelection; alternates: DesignAlternate[] }
+    >
+  } {
+    if (targetCanvasId === sourceCanvasId) {
+      throw new CanvasError(
+        'CANVAS_INVALID_INPUT',
+        'Selection replay needs a source canvas different from the target.',
+      )
+    }
+    const target = this.#store.get(targetCanvasId)
+    const source = this.#store.get(sourceCanvasId)
+    if (target.tree === undefined) {
+      throw new CanvasError(
+        'CANVAS_TREE_INVALID',
+        `Canvas ${targetCanvasId} has no design tree.`,
+      )
+    }
+    if (source.tree === undefined) {
+      throw new CanvasError(
+        'CANVAS_TREE_INVALID',
+        `Canvas ${sourceCanvasId} has no design tree.`,
+      )
+    }
+    const targetCards = target.tree.cards
+    const filter = cardIds === undefined ? undefined : new Set(cardIds)
+    const actions: SelectionReplayAction[] = []
+    const sources = new Map<
+      string,
+      { card: DesignCard; selection: DesignSelection; alternates: DesignAlternate[] }
+    >()
+    const seen = new Set<string>()
+
+    for (const sourceCard of source.tree?.cards ?? []) {
+      const sourceSelection = sourceCard.selection
+      if (sourceSelection === undefined) continue
+      const key = this.#replayKey(sourceCard.title, sourceCard.selectionType)
+      if (seen.has(key)) continue
+      seen.add(key)
+      const targetCard = targetCards.find(
+        (card) => this.#replayKey(card.title, card.selectionType) === key,
+      )
+      if (
+        filter !== undefined &&
+        !filter.has(sourceCard.id) &&
+        (targetCard === undefined || !filter.has(targetCard.id))
+      ) {
+        continue
+      }
+      const base = {
+        key,
+        cardId: targetCard?.id ?? '',
+        sourceCardId: sourceCard.id,
+        title: sourceCard.title,
+        ...(targetCard?.selection === undefined
+          ? {}
+          : { previousMpn: targetCard.selection.mpn }),
+        sourceMpn: sourceSelection.mpn,
+        alternateCount: (sourceCard.alternates ?? []).filter(
+          (entry) =>
+            entry.mpn.toLowerCase() !== sourceSelection.mpn.toLowerCase(),
+        ).length,
+      }
+      const skip = (reason: string): void => {
+        actions.push({
+          ...base,
+          action: 'skip',
+          reason,
+          copySelection: false,
+          copyAlternates: false,
+        })
+      }
+
+      if (targetCard === undefined) {
+        skip('目标画布缺少同名卡片')
+        continue
+      }
+      if (targetCard.selection?.locked) {
+        skip('目标主选型已锁定，需先解锁')
+        continue
+      }
+      if (targetCard.selectionType === undefined) {
+        skip('目标卡片未设置选型类型')
+        continue
+      }
+      if (sourceSelection.selectionType !== targetCard.selectionType) {
+        skip('源选型类型与目标卡片不一致')
+        continue
+      }
+      const constraints = readSelectionConstraints(
+        targetCard.contract.selectionConstraints,
+      )
+      const eligibility = evaluateSelectionEligibility(
+        selectionTypeSpec(targetCard.selectionType),
+        sourceSelection.attributes ?? {},
+        sourceSelection.ports ?? [],
+        constraints,
+      )
+      if (!eligibility.eligible) {
+        const reasons = [
+          ...eligibility.missingAttributes.map(
+            (attribute) => `缺少属性 ${attribute}`,
+          ),
+          ...eligibility.missingPorts.map((port) => `缺少端口 ${port}`),
+          ...eligibility.unmetConstraints.map(
+            (entry) => `${entry.attribute} ${entry.reason}`,
+          ),
+        ]
+        skip(`源选型不满足目标卡片约束：${reasons.join('；')}`)
+        continue
+      }
+      const targetMpn = targetCard.selection?.mpn
+      const copySelection =
+        targetMpn === undefined ||
+        targetMpn.toLowerCase() !== sourceSelection.mpn.toLowerCase()
+      const mpnKey = (list: readonly { mpn: string }[]): string =>
+        list
+          .map((entry) => entry.mpn.toLowerCase())
+          .sort()
+          .join('\u0000')
+      const copyAlternates =
+        (sourceCard.alternates ?? []).length > 0 &&
+        mpnKey(sourceCard.alternates ?? []) !== mpnKey(targetCard.alternates ?? [])
+      if (!copySelection && !copyAlternates) {
+        skip('已与源画布一致')
+        continue
+      }
+      actions.push({
+        ...base,
+        action: 'copy',
+        copySelection,
+        copyAlternates,
+      })
+      sources.set(targetCard.id, {
+        card: sourceCard,
+        selection: sourceSelection,
+        alternates: sourceCard.alternates ?? [],
+      })
+    }
+
+    return {
+      plan: {
+        sourceCanvasId,
+        targetCanvasId,
+        sourceRevision: source.revision,
+        targetRevision: target.revision,
+        actions,
+        summary: {
+          matched: actions.length,
+          copyable: actions.filter((action) => action.action === 'copy').length,
+          skipped: actions.filter((action) => action.action === 'skip').length,
+        },
+      },
+      sources,
+    }
+  }
+
+  planSelectionReplay(
+    targetCanvasId: string,
+    sourceCanvasId: string,
+    input?: { cardIds?: string[] },
+  ): SelectionReplayPlan {
+    return this.#replayPlan(targetCanvasId, sourceCanvasId, input?.cardIds).plan
+  }
+
+  applySelectionReplay(
+    targetCanvasId: string,
+    input: { sourceCanvasId: string; cardIds?: string[] },
+    expectedRevision?: number,
+  ): SelectionReplayOutcome {
+    const target = this.#store.get(targetCanvasId)
+    if (expectedRevision !== undefined && target.revision !== expectedRevision) {
+      throw new CanvasError(
+        'CANVAS_REVISION_CONFLICT',
+        `Canvas ${targetCanvasId} is at revision ${target.revision}, expected ${expectedRevision}.`,
+      )
+    }
+    const { plan, sources } = this.#replayPlan(
+      targetCanvasId,
+      input.sourceCanvasId,
+      input.cardIds,
+    )
+    const copies = plan.actions.filter((action) => action.action === 'copy')
+    const skipped = plan.actions.filter((action) => action.action === 'skip')
+    if (copies.length === 0) {
+      return { snapshot: target, applied: [], skipped }
+    }
+
+    const sourceTitle =
+      this.list().find((entry) => entry.id === plan.sourceCanvasId)?.title ??
+      plan.sourceCanvasId
+    const at = new Date().toISOString()
+    const applied: SelectionReplayOutcome['applied'] = []
+    const recordOf = (card: DesignCard): Record<string, unknown>[] => {
+      const raw: unknown = card.contract.selectionReviews
+      if (!Array.isArray(raw)) return []
+      return raw.filter(
+        (entry): entry is Record<string, unknown> =>
+          typeof entry === 'object' && entry !== null && !Array.isArray(entry),
+      )
+    }
+
+    const snapshot = this.#updateTree(
+      targetCanvasId,
+      (tree) => {
+        for (const action of copies) {
+          const targetCard = tree.cards.find((card) => card.id === action.cardId)
+          if (targetCard === undefined) {
+            throw new Error(`unknown card ${action.cardId}`)
+          }
+          if (targetCard.selection?.locked) {
+            throw new Error(
+              `card ${action.cardId} primary selection became locked during replay`,
+            )
+          }
+          const origin = sources.get(action.cardId)
+          if (origin === undefined) {
+            throw new Error(`no replay source for card ${action.cardId}`)
+          }
+          const primary = origin.selection.mpn.toLowerCase()
+          if (action.copySelection) {
+            targetCard.selection = {
+              ...origin.selection,
+              boundAt: at,
+              rationale: `跨画布回放：${sourceTitle}${
+                origin.selection.rationale === undefined
+                  ? ''
+                  : ` · ${origin.selection.rationale}`
+              }`,
+            }
+          }
+          if (action.copyAlternates) {
+            const copied = origin.alternates
+              .filter((entry) => entry.mpn.toLowerCase() !== primary)
+              .map((entry) => ({ ...entry }))
+            targetCard.alternates = copied.length === 0 ? undefined : copied
+          } else if (action.copySelection && targetCard.alternates !== undefined) {
+            const remainder = targetCard.alternates.filter(
+              (entry) => entry.mpn.toLowerCase() !== primary,
+            )
+            targetCard.alternates = remainder.length === 0 ? undefined : remainder
+          }
+          const reviews = recordOf(targetCard)
+          reviews.push({
+            decisionId: `sync:${plan.sourceCanvasId}:${action.sourceCardId}`,
+            cardId: targetCard.id,
+            choice: 'sync',
+            ...(action.previousMpn === undefined
+              ? {}
+              : { previousMpn: action.previousMpn }),
+            selectedMpn: action.sourceMpn,
+            note: `跨画布回放：${sourceTitle} / ${action.sourceCardId}`,
+            reviewedAt: at,
+          })
+          targetCard.contract = {
+            ...targetCard.contract,
+            selectionReviews: reviews as unknown as JsonValue,
+          }
+          applied.push({
+            cardId: targetCard.id,
+            title: action.title,
+            ...(action.previousMpn === undefined
+              ? {}
+              : { previousMpn: action.previousMpn }),
+            selectedMpn: action.sourceMpn,
+          })
+        }
+        return tree
+      },
+      `从画布「${sourceTitle}」回放了 ${copies.length} 张卡片的选型。`,
+      expectedRevision,
+    )
+    return { snapshot, applied, skipped }
+  }
+
   bom(canvasId: string): BomAggregate {
     const canvas = this.#store.get(canvasId)
     if (canvas.tree === undefined) {
@@ -3817,6 +4162,37 @@ export async function dispatchCanvas(
             canvasIds,
           ) as unknown as JsonValue,
         }
+      }
+      case 'selection.reviews.replay.plan': {
+        const plan = service.planSelectionReplay(
+          readString(input, 'canvasId'),
+          readString(input, 'sourceCanvasId'),
+          Array.isArray(input.cardIds)
+            ? {
+                cardIds: input.cardIds.filter(
+                  (entry): entry is string => typeof entry === 'string',
+                ),
+              }
+            : undefined,
+        )
+        return { ok: true, value: plan as unknown as JsonValue }
+      }
+      case 'selection.reviews.replay.apply': {
+        const outcome = service.applySelectionReplay(
+          readString(input, 'canvasId'),
+          {
+            sourceCanvasId: readString(input, 'sourceCanvasId'),
+            ...(Array.isArray(input.cardIds)
+              ? {
+                  cardIds: input.cardIds.filter(
+                    (entry): entry is string => typeof entry === 'string',
+                  ),
+                }
+              : {}),
+          },
+          readOptionalNumber(input, 'expectedRevision'),
+        )
+        return { ok: true, value: outcome as unknown as JsonValue }
       }
       case 'tree.propose': {
         const canvas = service.proposeTree(

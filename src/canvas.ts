@@ -926,7 +926,7 @@ export class CanvasStore {
     input: {
       cardId: string
       decisionId: string
-      choice: 'keep' | 'switch' | 'defer' | 'custom' | 'undo'
+      choice: 'keep' | 'switch' | 'defer' | 'custom' | 'undo' | 'sync'
       previousMpn?: string
       selectedMpn?: string
       note?: string

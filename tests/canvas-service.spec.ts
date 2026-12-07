@@ -1084,6 +1084,202 @@ describe('selection candidates and binding', () => {
     )
   })
 
+  it('replays a source canvas selection onto a matching target card', () => {
+    const { service, store } = makeService([])
+    const openCanvas = () => {
+      const canvas = store.open({ stage: 'sourcing' })
+      const withTree = service.proposeTree(canvas.id)
+      const mcu = withTree.tree!.cards.find((card) => card.title === '主控单元')!
+      return { canvasId: canvas.id, cardId: mcu.id }
+    }
+    const source = openCanvas()
+    service.bindSelection(source.canvasId, {
+      cardId: source.cardId,
+      candidate,
+      quantity: 2,
+    })
+    service.addAlternate(source.canvasId, {
+      cardId: source.cardId,
+      candidate: alternateCandidate,
+      reason: '缺货替代',
+    })
+    service.setSelectionLock(source.canvasId, source.cardId, false)
+
+    const target = openCanvas()
+    service.bindSelection(target.canvasId, {
+      cardId: target.cardId,
+      candidate: alternateCandidate,
+      quantity: 1,
+    })
+    service.setSelectionLock(target.canvasId, target.cardId, false)
+    const targetRevision = store.get(target.canvasId).revision
+
+    const plan = service.planSelectionReplay(target.canvasId, source.canvasId)
+    expect(plan.summary).toEqual({ matched: 1, copyable: 1, skipped: 0 })
+    expect(plan.actions).toEqual([
+      expect.objectContaining({
+        action: 'copy',
+        cardId: target.cardId,
+        sourceCardId: source.cardId,
+        title: '主控单元',
+        previousMpn: 'RP2040',
+        sourceMpn: 'ESP32-S3-WROOM-1-N8R8',
+        copySelection: true,
+        copyAlternates: true,
+      }),
+    ])
+
+    const outcome = service.applySelectionReplay(
+      target.canvasId,
+      { sourceCanvasId: source.canvasId },
+      targetRevision,
+    )
+    expect(outcome.skipped).toEqual([])
+    expect(outcome.applied).toEqual([
+      {
+        cardId: target.cardId,
+        title: '主控单元',
+        previousMpn: 'RP2040',
+        selectedMpn: 'ESP32-S3-WROOM-1-N8R8',
+      },
+    ])
+    expect(outcome.snapshot.revision).toBe(targetRevision + 1)
+    const card = outcome.snapshot.tree!.cards.find((entry) => entry.id === target.cardId)!
+    expect(card.selection).toMatchObject({
+      mpn: 'ESP32-S3-WROOM-1-N8R8',
+      quantity: 2,
+      locked: false,
+    })
+    expect(card.alternates).toEqual([
+      expect.objectContaining({ mpn: 'RP2040', reason: '缺货替代' }),
+    ])
+    expect(card.contract.selectionReviews).toEqual([
+      expect.objectContaining({
+        decisionId: `sync:${source.canvasId}:${source.cardId}`,
+        cardId: target.cardId,
+        choice: 'sync',
+        previousMpn: 'RP2040',
+        selectedMpn: 'ESP32-S3-WROOM-1-N8R8',
+      }),
+    ])
+
+    const again = service.planSelectionReplay(target.canvasId, source.canvasId)
+    expect(again.actions).toEqual([
+      expect.objectContaining({ action: 'skip', reason: '已与源画布一致' }),
+    ])
+    const noop = service.applySelectionReplay(target.canvasId, {
+      sourceCanvasId: source.canvasId,
+    })
+    expect(noop.applied).toEqual([])
+    expect(noop.snapshot.revision).toBe(outcome.snapshot.revision)
+  })
+
+  it('skips locked or constraint-violating replay targets', () => {
+    const { service, store } = makeService([])
+    const openCanvas = () => {
+      const canvas = store.open({ stage: 'sourcing' })
+      const withTree = service.proposeTree(canvas.id)
+      const mcu = withTree.tree!.cards.find((card) => card.title === '主控单元')!
+      return { canvasId: canvas.id, cardId: mcu.id }
+    }
+    const source = openCanvas()
+    service.bindSelection(source.canvasId, {
+      cardId: source.cardId,
+      candidate,
+      quantity: 1,
+    })
+    service.setSelectionLock(source.canvasId, source.cardId, false)
+
+    const target = openCanvas()
+    service.bindSelection(target.canvasId, {
+      cardId: target.cardId,
+      candidate: alternateCandidate,
+      quantity: 1,
+    })
+    const lockedPlan = service.planSelectionReplay(target.canvasId, source.canvasId)
+    expect(lockedPlan.actions).toEqual([
+      expect.objectContaining({
+        action: 'skip',
+        reason: '目标主选型已锁定，需先解锁',
+      }),
+    ])
+
+    service.setSelectionLock(target.canvasId, target.cardId, false)
+    service.setSelectionConstraints(target.canvasId, target.cardId, [
+      { attribute: 'package', equals: 'QFN-56' },
+    ])
+    const constrained = service.planSelectionReplay(target.canvasId, source.canvasId)
+    expect(constrained.actions).toEqual([
+      expect.objectContaining({
+        action: 'skip',
+        reason: '源选型不满足目标卡片约束：package 缺少属性值',
+      }),
+    ])
+
+    const outcome = service.applySelectionReplay(target.canvasId, {
+      sourceCanvasId: source.canvasId,
+    })
+    expect(outcome.applied).toEqual([])
+    expect(outcome.skipped).toHaveLength(1)
+    expect(outcome.snapshot.revision).toBe(store.get(target.canvasId).revision)
+
+    expect(() =>
+      service.planSelectionReplay(source.canvasId, source.canvasId),
+    ).toThrowError(/different from the target/i)
+    expect(() =>
+      service.applySelectionReplay(
+        target.canvasId,
+        { sourceCanvasId: source.canvasId },
+        store.get(target.canvasId).revision - 1,
+      ),
+    ).toThrowError(CanvasError)
+  })
+
+  it('dispatches replay plan and apply endpoints', async () => {
+    const { service, store } = makeService([])
+    const canvas = store.open({ stage: 'sourcing' })
+    const withTree = service.proposeTree(canvas.id)
+    const mcu = withTree.tree!.cards.find((card) => card.title === '主控单元')!
+    const other = store.open({ stage: 'sourcing' })
+    service.proposeTree(other.id)
+    const otherMcu = store.get(other.id).tree!.cards.find((card) => card.title === '主控单元')!
+    service.bindSelection(other.id, {
+      cardId: otherMcu.id,
+      candidate,
+      quantity: 1,
+    })
+    service.setSelectionLock(other.id, otherMcu.id, false)
+
+    const planned = await dispatchCanvas(service, 'selection.reviews.replay.plan', {
+      canvasId: canvas.id,
+      sourceCanvasId: other.id,
+    })
+    expect(planned.ok).toBe(true)
+    if (!planned.ok) return
+    expect((planned.value as { summary: unknown }).summary).toEqual({
+      matched: 1,
+      copyable: 1,
+      skipped: 0,
+    })
+
+    const applied = await dispatchCanvas(service, 'selection.reviews.replay.apply', {
+      canvasId: canvas.id,
+      sourceCanvasId: other.id,
+      expectedRevision: store.get(canvas.id).revision,
+    })
+    expect(applied.ok).toBe(true)
+    if (!applied.ok) return
+    const value = applied.value as {
+      applied: { cardId: string }[]
+      snapshot: { tree: { cards: { id: string; selection?: { mpn: string } }[] } }
+    }
+    expect(value.applied).toHaveLength(1)
+    expect(value.applied[0]!.cardId).toBe(mcu.id)
+    expect(
+      value.snapshot.tree.cards.find((card) => card.id === mcu.id)?.selection?.mpn,
+    ).toBe('ESP32-S3-WROOM-1-N8R8')
+  })
+
   it('refreshes simulated quotes and recomputes BOM risks', async () => {
     const store = makeStore()
     const calls: Record<string, unknown>[] = []
