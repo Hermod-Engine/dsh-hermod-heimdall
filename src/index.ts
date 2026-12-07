@@ -147,6 +147,11 @@ export type {
   CanvasServiceOptions,
   CanvasServiceResult,
   SelectionCandidateInput,
+  SelectionReviewBatchOutcome,
+  SelectionReviewCardView,
+  SelectionReviewPending,
+  SelectionReviewsOutcome,
+  SelectionReviewUndoOutcome,
 } from './canvas-service.js'
 export { CANVAS_RPC_CHANNEL, registerCanvasRpc } from './canvas-rpc.js'
 export {
@@ -628,12 +633,17 @@ export {
   buildSelectionReviewDraft,
   isSelectionReviewDecision,
   isSelectionReviewKind,
+  isSelectionSwitchUndone,
+  latestUndoableSwitch,
   parseSelectionReviewOption,
+  readSelectionReviews,
   selectionReviewCardId,
   selectionReviewField,
 } from './selection-review.js'
 export type {
   ParsedSelectionReviewOption,
+  SelectionReviewChoice,
+  SelectionReviewRecord,
   SelectionReviewSource,
 } from './selection-review.js'
 

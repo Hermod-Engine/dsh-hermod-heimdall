@@ -36,7 +36,7 @@ import type { StageEvidenceRule } from './executors.js'
 import { resolveDrawingSource } from './drawings.js'
 import { readFirmwareCheck, type FirmwareCheckReport } from './firmware.js'
 import { readManufacturing, type ManufacturingRecord } from './manufacturing.js'
-import { SELECTION_REVIEW_FIELD_PREFIX } from './selection-review.js'
+import { SELECTION_REVIEW_FIELD_PREFIX, readSelectionReviews, type SelectionReviewRecord } from './selection-review.js'
 
 export type WorkspaceNodeKind = 'product' | 'domain' | 'card' | 'artifact'
 export type WorkspaceLayer = 0 | 1 | 2 | 3
@@ -129,6 +129,8 @@ export interface WorkspaceNode {
   alternates?: DesignAlternate[]
   /** Authored hard constraints on candidate attributes for this card. */
   selectionConstraints?: SelectionConstraint[]
+  /** Persisted selection-review audit entries for this card. */
+  selectionReviews?: SelectionReviewRecord[]
   missingSelection?: boolean
   badges: WorkspaceBadges
   refs: {
@@ -467,6 +469,7 @@ function nodeForCard(
   const stages = kind === 'product' || kind === 'domain' ? undefined : stagesForCard(card)
   const readiness = cardReadiness(tree, card.id)
   const selectionConstraints = readSelectionConstraints(card.contract.selectionConstraints)
+  const selectionReviews = readSelectionReviews(card.contract.selectionReviews)
   return {
     id: cardNodeId(card.id),
     kind,
@@ -485,6 +488,7 @@ function nodeForCard(
       ? {}
       : { alternates: card.alternates.map((entry) => ({ ...entry })) }),
     ...(selectionConstraints.length === 0 ? {} : { selectionConstraints }),
+    ...(selectionReviews.length === 0 ? {} : { selectionReviews }),
     ...(card.selectionType !== undefined &&
     card.selection === undefined &&
     card.status !== 'Rejected'

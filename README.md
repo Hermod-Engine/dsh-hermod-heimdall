@@ -2,7 +2,7 @@
 
 Hermod 的编排与门禁插件：维护设计阶段状态机、校验阶段契约、生成 CCS 决策节点，并维护画布状态。它不包含任何电子或机械设计逻辑。
 
-## 当前状态（Milestone 20-A：升级后的选型复核闭环）
+## 当前状态（Milestone 20-B：选型复核的批量、撤销与历史）
 
 - DSH/Cordis 插件骨架：`name = 'hermod-heimdall'`，`inject = ['tools']`
 - 6 个工具：`hermod_advance_stage`、`hermod_check_cross_domain`、`hermod_get_canvas`、`hermod_resolve_decision`、`hermod_resolve_canvas`、`hermod_revise_proposal`
@@ -30,6 +30,7 @@ Hermod 的编排与门禁插件：维护设计阶段状态机、校验阶段契�
 - 选型与 BOM（P2）：卡片带 `selectionType`（支持 `sense.temperature.i2c` 等多级类型）、一个主选型 `selection` 与最多 8 个替代料 `alternates`；`selection.candidates` 合并 Mimir 候选池与契约 BOM，`selection.bind` / `selection.alternate` 校验类型兼容性；`bom.aggregate` 按 MPN+厂商去重汇总数量/报价/风险，`bom.completeness` 对缺选型与库存/MOQ/交期给出门禁结果
 - 升级提案窗口（P4）：调试会话通过后，`createUpgradeProposals` 按候选功能卡生成确定性升级提案（供电余量、采样精度、接口保护、装配间隙、自检日志等，ID 由 case+card 固定）；`debug.upgrades` 只读列出，`debug.apply-upgrades` 把选中的提案转换为 `upgrade.<cardId>` CCS 决策节点（apply/defer），写回后打回 `Draft`
 - 选型复核（M20-A）：升级 apply 且卡片已有替代料时，自动生成 `selection-review.<cardId>` 决策节点。选项为 `keep`、`switch:<mpn>`（主选型锁定时不提供）与 `defer`；切换复用 `promoteAlternate` 的 Mimir 候选重取与卡片硬约束校验，失败在解答前拒绝，不会留下已解答但未切换的决策。结果写入卡片契约 `selectionReviews[]`；`defer`/自由方案额外生成 Warning 热点（`contract-field: selection-review.<cardId>`）。`hermod_resolve_decision` 与画布 RPC 共用同一服务路径，workspace 将复核节点挂到所属卡片并作为最高优先级决策动作。
+- 复核批量、撤销与历史（M20-B）：`selection.reviews` 只读返回逐卡复核历史、待处理节点与可撤销的最近切换；`selection.review.batch` 以 `keep`/`defer` 批量解答待处理复核（`switch` 必须逐卡处理），任一卡片缺失会在写入前拒绝；`selection.review.undo` 仅撤销最近一次仍对应当前主选型的切换，要求主选型已解锁，并复用替代料晋升的候选重取与硬约束复检。撤销写入 `choice:'undo'` 与 `undoesDecisionId`；`keep`/`switch`/`undo` 在没有未决复核时清除该卡的暂缓/自由方案 Warning 热点。workspace 节点新增只读 `selectionReviews[]` 供画布历史展示，无持久化 Schema 迁移。
 - 工程图读模型（M16-A）：`canvas.workspace` 从快照确定性投影 `product → domain → card → artifact` 四层图，卡片/产物带阶段数组、证据徽标、就绪度与稳定 ID 的 `nextActions`；纯读，不写 revision、不发事件。产物节点附带 `source{field,path}`（解析自 `schematicPath` / `boardPath` / `stepPath|parts`）与 `drawing`（`contract.drawings[artifact]` 记录）
 - 图纸生成工作流（M16-B）：`drawings.generate` 按产物解析源路径、调用 Thor `exportSchematic`/`exportPcb`/`exportBom`/`exportStep` 或 Magni `exportDrawing`，成功后写入 `contract.drawings[artifact]`（`step` 同时写回 `stepPath`），经 CAS 打回 `Draft` 并发出既有 `revised` 事件；`drawings.preview` 只读返回内联 SVG（上限 2 MB）。源缺失返回 `DRAWING_SOURCE_MISSING` 且不改 revision，执行器缺失返回 `DRAWING_EXECUTOR_UNAVAILABLE`，执行失败返回 `DRAWING_GENERATION_FAILED`
 - 实机调试（P3）：`CanvasSnapshot.debugCases` 持久化调试会话；`debug.report` 把自由文本症状确定性定位到最多 5 张候选功能卡并为每卡生成建议；`debug.confirm` 通过建议时必须提供证据，全部通过才把会话置为 `confirmed`；`debug.resolve` 支持工程师整体确认。会话首次确认时发布 `debug-confirmed` 事件，供 Kvasir 静默写入 B 级留痕
@@ -160,6 +161,7 @@ Heimdall 通过 `ctx.provide('hermodCanvas', ...)` 暴露 `HermodCanvasService`�
 - `debug.upgrades({canvasId,caseId})` 返回已通过调试会话的升级提案；`debug.apply-upgrades({canvasId,caseId,upgradeIds,expectedRevision?})` 生成升级决策节点并返回 `{snapshot,proposals,decisionNodes}`，未通过的会话或过期提案 ID 返回 `CANVAS_INVALID_INPUT`。
 - 升级决策执行（M17-A）：`debug.apply-upgrades` 生成的 `upgrade.<cardId>` 节点携带结构化 `upgrade{proposalId,caseId,cardId,kind}`（kind ∈ `power-margin` / `sensing-precision` / `interface-protection` / `mechanical-clearance` / `self-test` / `acceptance`）。`answer` 选择 `apply` 时把提案确定性写入卡片契约的 `upgrades[]` 与 `acceptance[]`；选择 `defer` 时写入 `deferredUpgrades[]` 并在该卡上生成 Warning 热点（`contract-field: upgrade.<cardId>`）。重复解答同一选项不会重复写入；卡片缺失返回 `CANVAS_TREE_INVALID`；事件摘要区分 applied/deferred。
 - 选型复核（M20-A）：`answer` 解答 `selection-review.<cardId>` 时，`keep` 保留主选型，`switch:<mpn>` 调用与 `selection.alternate.promote` 相同的候选重取与约束校验后晋升，`defer` 或自由方案记录到卡片契约 `selectionReviews[]` 并生成 Warning 热点。选型相关升级（`power-margin` / `sensing-precision` / `interface-protection` / `mechanical-clearance`）首次 apply 后，若卡片有主选型与替代料则生成复核节点；`self-test` / `acceptance` 不触发。无 Schema 迁移：复核使用普通决策节点与自由形态卡片契约。
+- 复核批量、撤销与历史（M20-B）：`selection.reviews({canvasId})` 返回 `{cards:[{cardId,cardTitle,currentMpn,locked,reviews,pending,undoable}],pendingCount}`；`selection.review.batch({canvasId,action:'keep'|'defer',cardIds?,nodeIds?,expectedRevision?})` 顺序解答匹配的未决复核并返回 `{snapshot,resolved}`；`selection.review.undo({canvasId,cardId,decisionId?,expectedRevision?})` 返回 `{snapshot,cardId,decisionId,restoredMpn}`。撤销前校验当前主选型仍匹配被撤销的切换，锁定或已被后续换料改变时返回 `CANVAS_SELECTION_INVALID`。
 - `debug.report({canvasId,symptom,cardIds?,expectedRevision?})` 本地定位症状并返回 `{snapshot,case}`；`debug.confirm({canvasId,caseId,suggestionId,evidence,passed})` 记录单条建议（通过必须带证据），`debug.resolve({canvasId,caseId,resolution,evidence})` 记录整体结论；`debug.cases` 只读列出会话。写操作都支持 `expectedRevision` 并打回 `Draft`。
 - `bom.aggregate({canvasId})` 汇总主选型与契约 BOM（MPN+厂商去重、数量求和、报价合并、库存/MOQ/交期风险），每行附带 `alternates[]`；`bom.completeness({canvasId})` 对缺少主选型返回 `SELECTION_MISSING` error，对 procurement 风险返回 warning；`bom.export({canvasId})` 返回确定性 CSV（含替代料与约束原因），供采购下载。
 - 选型硬约束与锁定（M17-B）：`selection.candidates` 在带 `cardId` 时按选择类型的 `requiredAttributes`/`ports` 与卡片 `contract.selectionConstraints` 计算 `eligibility{eligible,missingAttributes,missingPorts,unmetConstraints}`；约束支持 `min`/`max`/`equals`/`includes`。`selection.bind`/`selection.alternate` 拒绝不满足约束的候选（`contract-bom` 合并行豁免）；已锁定的主选型不能直接替换，先 `selection.lock({locked:false})`。绑定会把候选 `attributes`/`ports` 快照写入 `DesignSelection`；`bom.completeness` 对快照不满足当前约束的绑定返回 `BOM_CONSTRAINT_VIOLATION` warning。
@@ -297,7 +299,7 @@ pnpm test
 pnpm build
 ```
 
-测试覆盖：状态机、契约写回、决策解答、接受/拒绝、重复门禁去重、下游预览、Mimir 推荐写回、事件发布、真实 `defineTool` 执行链路，以及制造包归一化/就绪检查/文件丢失、DFM 归一化/失败阻断、交付清单校验和、模拟板厂报价确定性/场景/非法输入、模拟下单与回执持久化、未就绪与适配器失败分支、升级后选型复核的保留/切换/暂缓/约束失败与 workspace 归属（155 个测试）。
+测试覆盖：状态机、契约写回、决策解答、接受/拒绝、重复门禁去重、下游预览、Mimir 推荐写回、事件发布、真实 `defineTool` 执行链路，以及制造包归一化/就绪检查/文件丢失、DFM 归一化/失败阻断、交付清单校验和、模拟板厂报价确定性/场景/非法输入、模拟下单与回执持久化、未就绪与适配器失败分支、升级后选型复核的保留/切换/暂缓/约束失败与 workspace 归属、批量复核、撤销切换与历史解析（158 个测试）。
 
 ## 本地挂载到 DSH
 

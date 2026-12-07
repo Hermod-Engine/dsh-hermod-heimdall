@@ -79,6 +79,82 @@ export interface SelectionReviewSource {
   kind: UpgradeKind
 }
 
+export type SelectionReviewChoice = 'keep' | 'switch' | 'defer' | 'custom' | 'undo'
+
+/** One persisted selection-review audit entry on a card contract. */
+export interface SelectionReviewRecord {
+  decisionId: string
+  cardId: string
+  choice: SelectionReviewChoice
+  previousMpn?: string
+  selectedMpn?: string
+  note?: string
+  /** Present on `undo` records; points at the switch being reverted. */
+  undoesDecisionId?: string
+  reviewedAt: string
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+/** Parse the free-form `selectionReviews` contract field defensively. */
+export function readSelectionReviews(value: unknown): SelectionReviewRecord[] {
+  if (!Array.isArray(value)) return []
+  const records: SelectionReviewRecord[] = []
+  for (const entry of value) {
+    if (!isRecord(entry)) continue
+    if (
+      typeof entry.decisionId !== 'string' ||
+      typeof entry.cardId !== 'string' ||
+      typeof entry.choice !== 'string' ||
+      typeof entry.reviewedAt !== 'string' ||
+      !['keep', 'switch', 'defer', 'custom', 'undo'].includes(entry.choice)
+    ) {
+      continue
+    }
+    records.push({
+      decisionId: entry.decisionId,
+      cardId: entry.cardId,
+      choice: entry.choice as SelectionReviewChoice,
+      ...(typeof entry.previousMpn === 'string' ? { previousMpn: entry.previousMpn } : {}),
+      ...(typeof entry.selectedMpn === 'string' ? { selectedMpn: entry.selectedMpn } : {}),
+      ...(typeof entry.note === 'string' ? { note: entry.note } : {}),
+      ...(typeof entry.undoesDecisionId === 'string'
+        ? { undoesDecisionId: entry.undoesDecisionId }
+        : {}),
+      reviewedAt: entry.reviewedAt,
+    })
+  }
+  return records
+}
+
+/** True when a switch has already been reverted by a later undo record. */
+export function isSelectionSwitchUndone(
+  records: readonly SelectionReviewRecord[],
+  decisionId: string,
+): boolean {
+  return records.some(
+    (record) => record.choice === 'undo' && record.undoesDecisionId === decisionId,
+  )
+}
+
+/**
+ * The most recent switch that still determines the current primary selection.
+ * Undo is only offered for that switch; older switches cannot be jumped over.
+ */
+export function latestUndoableSwitch(
+  records: readonly SelectionReviewRecord[],
+): SelectionReviewRecord | undefined {
+  for (let index = records.length - 1; index >= 0; index -= 1) {
+    const record = records[index]!
+    if (record.choice !== 'switch') continue
+    if (isSelectionSwitchUndone(records, record.decisionId)) continue
+    return record
+  }
+  return undefined
+}
+
 /**
  * Build the CCS draft for a card with a primary selection and at least one
  * alternate. Returns undefined when there is nothing to review, or when no

@@ -926,10 +926,11 @@ export class CanvasStore {
     input: {
       cardId: string
       decisionId: string
-      choice: 'keep' | 'switch' | 'defer' | 'custom'
+      choice: 'keep' | 'switch' | 'defer' | 'custom' | 'undo'
       previousMpn?: string
       selectedMpn?: string
       note?: string
+      undoesDecisionId?: string
     },
     expectedRevision?: number,
   ): CanvasSnapshot {
@@ -954,16 +955,35 @@ export class CanvasStore {
       ...(input.previousMpn === undefined ? {} : { previousMpn: input.previousMpn }),
       ...(input.selectedMpn === undefined ? {} : { selectedMpn: input.selectedMpn }),
       ...(input.note === undefined ? {} : { note: input.note }),
+      ...(input.undoesDecisionId === undefined
+        ? {}
+        : { undoesDecisionId: input.undoesDecisionId }),
       reviewedAt: at,
     })
     card.contract = { ...card.contract, selectionReviews: reviews }
+
+    const path = `selection-review.${input.cardId}`
+    const hasUnresolved = canvas.decisionNodes.some(
+      (node) => node.field === path && node.resolution === undefined,
+    )
+    if (!hasUnresolved) {
+      canvas.riskHotspots = canvas.riskHotspots.filter(
+        (hotspot) =>
+          !(
+            hotspot.level === 'Warning' &&
+            hotspot.target.kind === 'contract-field' &&
+            hotspot.target.path === path &&
+            (hotspot.reason.startsWith('选型复核暂缓') ||
+              hotspot.reason.startsWith('选型复核自由方案待落实'))
+          ),
+      )
+    }
 
     if (input.choice === 'defer' || input.choice === 'custom') {
       const reason =
         input.choice === 'defer'
           ? `选型复核暂缓：${card.title}`
           : `选型复核自由方案待落实：${card.title}`
-      const path = `selection-review.${input.cardId}`
       const exists = canvas.riskHotspots.some(
         (hotspot) =>
           hotspot.reason === reason &&

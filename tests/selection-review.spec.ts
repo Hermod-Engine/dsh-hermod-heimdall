@@ -3,7 +3,10 @@ import type { DesignCard } from '../src/design-tree.js'
 import {
   buildSelectionReviewDraft,
   isSelectionReviewKind,
+  isSelectionSwitchUndone,
+  latestUndoableSwitch,
   parseSelectionReviewOption,
+  readSelectionReviews,
   selectionReviewCardId,
   selectionReviewField,
 } from '../src/selection-review.js'
@@ -96,5 +99,47 @@ describe('selection review drafts', () => {
     expect(isSelectionReviewKind('interface-protection')).toBe(true)
     expect(isSelectionReviewKind('self-test')).toBe(false)
     expect(isSelectionReviewKind('acceptance')).toBe(false)
+  })
+
+  it('reads review history defensively and computes the undoable switch', () => {
+    const records = readSelectionReviews([
+      {
+        decisionId: 'dn_a',
+        cardId: 'dc_power',
+        choice: 'switch',
+        previousMpn: 'TPS22918',
+        selectedMpn: 'TPS2595',
+        reviewedAt: '2026-12-08T00:00:00.000Z',
+      },
+      {
+        decisionId: 'dn_a',
+        cardId: 'dc_power',
+        choice: 'undo',
+        previousMpn: 'TPS2595',
+        selectedMpn: 'TPS22918',
+        undoesDecisionId: 'dn_a',
+        reviewedAt: '2026-12-08T00:01:00.000Z',
+      },
+      { decisionId: 'bad', cardId: 'dc_power', choice: 'unknown' },
+    ])
+    expect(records).toHaveLength(2)
+    expect(isSelectionSwitchUndone(records, 'dn_a')).toBe(true)
+    expect(latestUndoableSwitch(records)).toBeUndefined()
+
+    const again = readSelectionReviews([
+      ...records,
+      {
+        decisionId: 'dn_b',
+        cardId: 'dc_power',
+        choice: 'switch',
+        previousMpn: 'TPS22918',
+        selectedMpn: 'TPS2595',
+        reviewedAt: '2026-12-08T00:02:00.000Z',
+      },
+    ])
+    expect(latestUndoableSwitch(again)).toMatchObject({
+      decisionId: 'dn_b',
+      selectedMpn: 'TPS2595',
+    })
   })
 })

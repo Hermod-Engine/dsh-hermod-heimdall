@@ -82,8 +82,11 @@ import {
 import {
   buildSelectionReviewDraft,
   isSelectionReviewKind,
+  latestUndoableSwitch,
   parseSelectionReviewOption,
+  readSelectionReviews,
   selectionReviewCardId,
+  type SelectionReviewRecord,
 } from './selection-review.js'
 import { isDesignStage, type DesignStage } from './stages.js'
 import {
@@ -455,6 +458,48 @@ export interface CanvasCandidateOutcome {
   contractBomRows: number
   libraryVersion: string
   selectionType?: string
+}
+
+/** One unresolved selection-review decision in the read model. */
+export interface SelectionReviewPending {
+  nodeId: string
+  cardId: string
+  cardTitle: string
+  title: string
+}
+
+/** Per-card review history and undo affordance. */
+export interface SelectionReviewCardView {
+  cardId: string
+  cardTitle: string
+  currentMpn?: string
+  locked: boolean
+  reviews: SelectionReviewRecord[]
+  pending: SelectionReviewPending[]
+  undoable?: {
+    decisionId: string
+    previousMpn: string
+    selectedMpn: string
+  }
+}
+
+export interface SelectionReviewsOutcome {
+  canvasId: string
+  revision: number
+  cards: SelectionReviewCardView[]
+  pendingCount: number
+}
+
+export interface SelectionReviewBatchOutcome {
+  snapshot: CanvasSnapshot
+  resolved: { nodeId: string; cardId: string }[]
+}
+
+export interface SelectionReviewUndoOutcome {
+  snapshot: CanvasSnapshot
+  cardId: string
+  decisionId: string
+  restoredMpn: string
 }
 
 /** Minimal candidate payload accepted when binding a selection. */
@@ -1017,6 +1062,20 @@ export interface CanvasService {
     constraints: readonly SelectionConstraint[],
     expectedRevision?: number,
   ): CanvasSnapshot
+  /** Read-only selection-review history plus unresolved review nodes. */
+  selectionReviews(canvasId: string): SelectionReviewsOutcome
+  /** Resolve many selection reviews with the same keep/defer action. */
+  batchSelectionReviews(
+    canvasId: string,
+    input: { action: 'keep' | 'defer'; cardIds?: string[]; nodeIds?: string[] },
+    expectedRevision?: number,
+  ): Promise<SelectionReviewBatchOutcome>
+  /** Revert the most recent (or named) switch review. */
+  undoSelectionReview(
+    canvasId: string,
+    input: { cardId: string; decisionId?: string },
+    expectedRevision?: number,
+  ): Promise<SelectionReviewUndoOutcome>
   removeModule(canvasId: string, moduleId: string, expectedRevision?: number): CanvasSnapshot
   /** Aggregate selected parts and locked contract BOM rows. */
   bom(canvasId: string): BomAggregate
@@ -2696,6 +2755,184 @@ export class HermodCanvasService implements CanvasService {
     )
   }
 
+  selectionReviews(canvasId: string): SelectionReviewsOutcome {
+    const canvas = this.#store.get(canvasId)
+    const cards: SelectionReviewCardView[] = []
+    for (const card of canvas.tree?.cards ?? []) {
+      const reviews = readSelectionReviews(card.contract.selectionReviews)
+      const pending = canvas.decisionNodes
+        .filter(
+          (node) =>
+            node.resolution === undefined &&
+            selectionReviewCardId(node) === card.id,
+        )
+        .map((node) => ({
+          nodeId: node.id,
+          cardId: card.id,
+          cardTitle: card.title,
+          title: node.title,
+        }))
+      if (reviews.length === 0 && pending.length === 0) continue
+      const latest = latestUndoableSwitch(reviews)
+      cards.push({
+        cardId: card.id,
+        cardTitle: card.title,
+        ...(card.selection === undefined ? {} : { currentMpn: card.selection.mpn }),
+        locked: card.selection?.locked === true,
+        reviews,
+        pending,
+        ...(latest === undefined ||
+        latest.previousMpn === undefined ||
+        latest.selectedMpn === undefined
+          ? {}
+          : {
+              undoable: {
+                decisionId: latest.decisionId,
+                previousMpn: latest.previousMpn,
+                selectedMpn: latest.selectedMpn,
+              },
+            }),
+      })
+    }
+    return {
+      canvasId,
+      revision: canvas.revision,
+      cards,
+      pendingCount: cards.reduce((count, card) => count + card.pending.length, 0),
+    }
+  }
+
+  async batchSelectionReviews(
+    canvasId: string,
+    input: { action: 'keep' | 'defer'; cardIds?: string[]; nodeIds?: string[] },
+    expectedRevision?: number,
+  ): Promise<SelectionReviewBatchOutcome> {
+    const canvas = this.#store.get(canvasId)
+    if (expectedRevision !== undefined && canvas.revision !== expectedRevision) {
+      throw new CanvasError(
+        'CANVAS_REVISION_CONFLICT',
+        `Canvas ${canvasId} is at revision ${canvas.revision}, expected ${expectedRevision}.`,
+      )
+    }
+    if (input.action !== 'keep' && input.action !== 'defer') {
+      throw new CanvasError(
+        'CANVAS_INVALID_INPUT',
+        'selection.review.batch supports only keep or defer; switch reviews must be answered individually.',
+      )
+    }
+    const cardFilter = input.cardIds === undefined ? undefined : new Set(input.cardIds)
+    const nodeFilter = input.nodeIds === undefined ? undefined : new Set(input.nodeIds)
+    const targets = canvas.decisionNodes.filter((node) => {
+      if (node.resolution !== undefined) return false
+      const cardId = selectionReviewCardId(node)
+      if (cardId === undefined) return false
+      if (cardFilter !== undefined && !cardFilter.has(cardId)) return false
+      if (nodeFilter !== undefined && !nodeFilter.has(node.id)) return false
+      return true
+    })
+    for (const node of targets) {
+      const cardId = selectionReviewCardId(node)!
+      if (!canvas.tree?.cards.some((card) => card.id === cardId)) {
+        throw new CanvasError(
+          'CANVAS_TREE_INVALID',
+          `Selection review ${node.id} references missing card ${cardId}.`,
+        )
+      }
+    }
+    if (targets.length === 0) {
+      return { snapshot: canvas, resolved: [] }
+    }
+
+    let snapshot = canvas
+    const resolved: { nodeId: string; cardId: string }[] = []
+    for (const node of targets) {
+      snapshot = await this.answer(canvasId, node.id, { optionId: input.action })
+      resolved.push({
+        nodeId: node.id,
+        cardId: selectionReviewCardId(node)!,
+      })
+    }
+    return { snapshot, resolved }
+  }
+
+  async undoSelectionReview(
+    canvasId: string,
+    input: { cardId: string; decisionId?: string },
+    expectedRevision?: number,
+  ): Promise<SelectionReviewUndoOutcome> {
+    const canvas = this.#store.get(canvasId)
+    if (expectedRevision !== undefined && canvas.revision !== expectedRevision) {
+      throw new CanvasError(
+        'CANVAS_REVISION_CONFLICT',
+        `Canvas ${canvasId} is at revision ${canvas.revision}, expected ${expectedRevision}.`,
+      )
+    }
+    const card = canvas.tree?.cards.find((entry) => entry.id === input.cardId)
+    if (card === undefined) {
+      throw new CanvasError(
+        'CANVAS_TREE_INVALID',
+        `Canvas ${canvasId} has no card ${input.cardId}.`,
+      )
+    }
+    const reviews = readSelectionReviews(card.contract.selectionReviews)
+    const target =
+      input.decisionId === undefined
+        ? latestUndoableSwitch(reviews)
+        : reviews.find(
+            (record) =>
+              record.choice === 'switch' &&
+              record.decisionId === input.decisionId &&
+              !reviews.some(
+                (later) =>
+                  later.choice === 'undo' &&
+                  later.undoesDecisionId === record.decisionId,
+              ),
+          )
+    if (target === undefined || target.previousMpn === undefined) {
+      throw new CanvasError(
+        'CANVAS_SELECTION_INVALID',
+        `Card ${input.cardId} has no undoable selection switch.`,
+      )
+    }
+    if (card.selection === undefined) {
+      throw new CanvasError('CANVAS_SELECTION_INVALID', 'bind a primary selection first')
+    }
+    if (card.selection.locked) {
+      throw new CanvasError(
+        'CANVAS_SELECTION_INVALID',
+        'primary selection is locked; unlock it before undoing the switch',
+      )
+    }
+    if (card.selection.mpn !== target.selectedMpn) {
+      throw new CanvasError(
+        'CANVAS_SELECTION_INVALID',
+        `Current primary ${card.selection.mpn} no longer matches the reviewed switch to ${target.selectedMpn ?? 'unknown'}.`,
+      )
+    }
+    const currentMpn = card.selection.mpn
+    await this.promoteAlternate(canvasId, input.cardId, target.previousMpn)
+    const snapshot = this.#store.recordSelectionReview(canvasId, {
+      cardId: input.cardId,
+      decisionId: target.decisionId,
+      choice: 'undo',
+      previousMpn: currentMpn,
+      selectedMpn: target.previousMpn,
+      undoesDecisionId: target.decisionId,
+      note: `撤销选型复核切换 ${target.decisionId}`,
+    })
+    this.#emit(
+      'decision-resolved',
+      `Selection review ${target.decisionId} undone on card ${input.cardId}; restored ${target.previousMpn}.`,
+      snapshot,
+    )
+    return {
+      snapshot,
+      cardId: input.cardId,
+      decisionId: target.decisionId,
+      restoredMpn: target.previousMpn,
+    }
+  }
+
   bom(canvasId: string): BomAggregate {
     const canvas = this.#store.get(canvasId)
     if (canvas.tree === undefined) {
@@ -3239,6 +3476,57 @@ export async function dispatchCanvas(
           readOptionalNumber(input, 'expectedRevision'),
         )
         return { ok: true, value: canvas as unknown as JsonValue }
+      }
+      case 'selection.reviews':
+        return {
+          ok: true,
+          value: service.selectionReviews(
+            readString(input, 'canvasId'),
+          ) as unknown as JsonValue,
+        }
+      case 'selection.review.batch': {
+        const action = readString(input, 'action')
+        if (action !== 'keep' && action !== 'defer') {
+          throw new CanvasError(
+            'CANVAS_INVALID_INPUT',
+            'selection.review.batch action must be keep or defer.',
+          )
+        }
+        const outcome = await service.batchSelectionReviews(
+          readString(input, 'canvasId'),
+          {
+            action,
+            ...(Array.isArray(input.cardIds)
+              ? {
+                  cardIds: input.cardIds.filter(
+                    (entry): entry is string => typeof entry === 'string',
+                  ),
+                }
+              : {}),
+            ...(Array.isArray(input.nodeIds)
+              ? {
+                  nodeIds: input.nodeIds.filter(
+                    (entry): entry is string => typeof entry === 'string',
+                  ),
+                }
+              : {}),
+          },
+          readOptionalNumber(input, 'expectedRevision'),
+        )
+        return { ok: true, value: outcome as unknown as JsonValue }
+      }
+      case 'selection.review.undo': {
+        const outcome = await service.undoSelectionReview(
+          readString(input, 'canvasId'),
+          {
+            cardId: readString(input, 'cardId'),
+            ...(typeof input.decisionId === 'string'
+              ? { decisionId: input.decisionId }
+              : {}),
+          },
+          readOptionalNumber(input, 'expectedRevision'),
+        )
+        return { ok: true, value: outcome as unknown as JsonValue }
       }
       case 'tree.propose': {
         const canvas = service.proposeTree(

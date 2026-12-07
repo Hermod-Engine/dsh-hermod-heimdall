@@ -853,6 +853,104 @@ describe('selection candidates and binding', () => {
     ).toBe('ESP32-S3-WROOM-1-N8R8')
   })
 
+  it('undoes a switch review and restores the previous primary', async () => {
+    const { service, canvasId, cardId, review } = await openSelectionReview()
+    await service.answer(canvasId, review.id, { optionId: 'switch:RP2040' })
+
+    await expect(service.undoSelectionReview(canvasId, { cardId })).rejects.toMatchObject({
+      code: 'CANVAS_SELECTION_INVALID',
+    })
+    service.setSelectionLock(canvasId, cardId, false)
+
+    const undone = await service.undoSelectionReview(canvasId, { cardId })
+    expect(undone.restoredMpn).toBe('ESP32-S3-WROOM-1-N8R8')
+    const card = undone.snapshot.tree!.cards.find((entry) => entry.id === cardId)!
+    expect(card.selection?.mpn).toBe('ESP32-S3-WROOM-1-N8R8')
+    expect(card.alternates).toEqual(
+      expect.arrayContaining([expect.objectContaining({ mpn: 'RP2040' })]),
+    )
+    expect(card.contract.selectionReviews).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          choice: 'undo',
+          undoesDecisionId: review.id,
+          selectedMpn: 'ESP32-S3-WROOM-1-N8R8',
+        }),
+      ]),
+    )
+    expect(
+      service.selectionReviews(canvasId).cards.find((entry) => entry.cardId === cardId)
+        ?.undoable,
+    ).toBeUndefined()
+  })
+
+  it('batch-resolves pending reviews and exposes review history', async () => {
+    const { service, store, canvasId, cardId, review } = await openSelectionReview()
+    const tree = store.get(canvasId).tree!
+    const firmware = tree.cards.find((card) => card.title === '固件架构')!
+    service.setTreeCardSelectionType(canvasId, firmware.id, 'compute.mcu')
+    service.bindSelection(canvasId, {
+      cardId: firmware.id,
+      candidate,
+      quantity: 1,
+    })
+    service.setSelectionLock(canvasId, firmware.id, false)
+    store.recordClarifications(canvasId, [
+      {
+        field: `selection-review.${firmware.id}`,
+        title: `选型复核：${firmware.title}`,
+        evidence: '批量测试',
+        options: [
+          {
+            id: 'keep',
+            label: '保留',
+            description: '保留主选型。',
+            cost: 'low',
+            risk: 'low',
+            downstream: [],
+          },
+          {
+            id: 'defer',
+            label: '暂缓',
+            description: '暂缓。',
+            cost: 'low',
+            risk: 'medium',
+            downstream: [],
+          },
+        ],
+      },
+    ])
+
+    const before = service.selectionReviews(canvasId)
+    expect(before.pendingCount).toBe(2)
+    expect(before.cards.map((entry) => entry.cardId).sort()).toEqual(
+      [cardId, firmware.id].sort(),
+    )
+
+    const batch = await service.batchSelectionReviews(canvasId, { action: 'defer' })
+    expect(batch.resolved).toHaveLength(2)
+    for (const entry of batch.resolved) {
+      const card = batch.snapshot.tree!.cards.find((candidate) => candidate.id === entry.cardId)!
+      expect(card.contract.selectionReviews).toEqual([
+        expect.objectContaining({ choice: 'defer' }),
+      ])
+    }
+    const after = service.selectionReviews(canvasId)
+    expect(after.pendingCount).toBe(0)
+    expect(after.cards.every((entry) => entry.reviews.length > 0)).toBe(true)
+    expect(
+      after.cards.find((entry) => entry.cardId === cardId)?.reviews[0]?.decisionId,
+    ).toBe(review.id)
+
+    const again = await service.batchSelectionReviews(canvasId, { action: 'keep' })
+    expect(again.resolved).toEqual([])
+    await expect(
+      service.batchSelectionReviews(canvasId, {
+        action: 'switch' as unknown as 'keep',
+      }),
+    ).rejects.toMatchObject({ code: 'CANVAS_INVALID_INPUT' })
+  })
+
   it('refreshes simulated quotes and recomputes BOM risks', async () => {
     const store = makeStore()
     const calls: Record<string, unknown>[] = []
