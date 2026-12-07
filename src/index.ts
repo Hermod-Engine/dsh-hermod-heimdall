@@ -31,6 +31,7 @@ import {
 } from './executors.js'
 import {
   createAdvanceStageTool,
+  createCrossDomainTool,
   createGetCanvasTool,
   createResolveCanvasTool,
   createResolveDecisionTool,
@@ -225,6 +226,7 @@ export type {
 
 export {
   createAdvanceStageTool,
+  createCrossDomainTool,
   createGetCanvasTool,
   createResolveCanvasTool,
   createResolveDecisionTool,
@@ -477,18 +479,34 @@ export function apply(ctx: Context, config: Config): void {
   })
 
   ctx.tools.register(createAdvanceStageTool(deps))
+  ctx.tools.register(createCrossDomainTool(deps))
   ctx.tools.register(createGetCanvasTool(deps))
   ctx.tools.register(createResolveDecisionTool(deps))
   ctx.tools.register(createResolveCanvasTool(deps))
   ctx.tools.register(createReviseProposalTool(deps))
 
   ctx.logger(name).info(
-    'registered 5 Hermod gate tools (autoPropose=%s, recommendations=%s, stages=%s)',
+    'registered 6 Hermod gate tools (autoPropose=%s, recommendations=%s, stages=%s)',
     config.autoPropose,
     config.recommendations,
     Object.keys(config.stageRequirements).join(','),
   )
 }
+
+export {
+  CROSS_DOMAIN_CHECK_KINDS,
+  CROSS_DOMAIN_CODES,
+  CROSS_DOMAIN_LIBRARY_VERSION,
+  checkCrossDomain,
+  crossDomainClarificationOptions,
+} from './cross-domain.js'
+export type {
+  CrossDomainCheck,
+  CrossDomainCheckKind,
+  CrossDomainCode,
+  CrossDomainError,
+  CrossDomainReport,
+} from './cross-domain.js'
 
 export { aggregateBom, bomCompleteness, bomCsv } from './bom.js'
 export type {

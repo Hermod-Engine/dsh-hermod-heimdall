@@ -8,6 +8,7 @@
 import type {
   CanvasSnapshot,
   CanvasState,
+  ClarificationDraft,
   DecisionNode,
   DecisionOption,
   DownstreamImpactPreview,
@@ -15,6 +16,10 @@ import type {
 } from './canvas.js'
 import type { CanvasStore } from './canvas.js'
 import type { Config } from './config.js'
+import {
+  checkCrossDomain,
+  crossDomainClarificationOptions,
+} from './cross-domain.js'
 import type { ExecutorCheckResult, RunEvidence, StageEvidenceRule } from './executors.js'
 import { impactPreviews } from './impacts.js'
 import {
@@ -247,6 +252,55 @@ export async function runAdvanceStage(
       decisionNodes: result.decisionNodes.map(toDecisionNodeView),
       evidence,
       executorChecks: [],
+    }
+  }
+
+  if (stage === 'cross_domain') {
+    const crossDomain = checkCrossDomain(canvas.tree, canvas.contract)
+    evidence.push(...crossDomain.evidence)
+    if (!crossDomain.passed) {
+      const drafts = new Map<string, ClarificationDraft>()
+      for (const error of crossDomain.errors) {
+        const field =
+          error.edgeId === undefined
+            ? `interfaces.${error.code.toLowerCase()}`
+            : `interfaces.${error.edgeId}`
+        const existing = drafts.get(field)
+        if (existing !== undefined) {
+          existing.evidence = `${existing.evidence}\n${error.code}: ${error.message}`
+          continue
+        }
+        drafts.set(field, {
+          field,
+          title: `跨域一致性冲突：${error.code}`,
+          evidence: `${error.code}: ${error.message}`,
+          options: crossDomainClarificationOptions(error),
+          hotspot: {
+            level: 'Critical',
+            reason: `跨域检查 ${error.code}：${error.message}`,
+          },
+        })
+      }
+      const result = store.recordClarifications(canvas.id, [...drafts.values()])
+      evidence.push({
+        kind: 'cross_domain',
+        detail: `Cross-domain consistency failed with ${crossDomain.errors.length} error(s); generated ${result.createdDecisionNodes.length} new decision node(s) and ${result.riskHotspots.length} risk hotspot(s).`,
+      })
+      return {
+        passed: false,
+        stage: input.stage,
+        clarificationRequired: true,
+        canvas: toCanvasView(result.snapshot),
+        blocking: {
+          kind: 'clarification_required',
+          reason: `Cross-domain consistency failed: ${crossDomain.errors
+            .map((error) => error.code)
+            .join(', ')}.`,
+        },
+        decisionNodes: result.decisionNodes.map(toDecisionNodeView),
+        evidence,
+        executorChecks: [],
+      }
     }
   }
 

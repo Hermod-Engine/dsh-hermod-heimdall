@@ -2,10 +2,11 @@
 
 Hermod 的编排与门禁插件：维护设计阶段状态机、校验阶段契约、生成 CCS 决策节点，并维护画布状态。它不包含任何电子或机械设计逻辑。
 
-## 当前状态（Milestone 18：采购闭环）
+## 当前状态（Milestone 19-A：跨域一致性门禁）
 
 - DSH/Cordis 插件骨架：`name = 'hermod-heimdall'`，`inject = ['tools']`
-- 5 个工具：`hermod_advance_stage`、`hermod_get_canvas`、`hermod_resolve_decision`、`hermod_resolve_canvas`、`hermod_revise_proposal`
+- 6 个工具：`hermod_advance_stage`、`hermod_check_cross_domain`、`hermod_get_canvas`、`hermod_resolve_decision`、`hermod_resolve_canvas`、`hermod_revise_proposal`
+- 跨域一致性门禁（M19-A）：`cross_domain` 阶段在契约字段齐全后，对设计树的 `provides` / `interface` / `depends` 显式连接做确定性检查——端口方向、端口类型、电源轨电压（源 `voltageOut` 对目标 `voltageMin`/`voltageMax`，0.05 V 容差）、数据协议（特定端口与选型 `interfaces` 必须同时支持），并把契约 `powerBudget` 峰值电流与已绑定电源的最大 `currentMax` 对照。冲突生成 CCS 决策节点（`interfaces.<edgeId>`）与 `Critical` 热点，阻断阶段推进；无选型快照或缺少端口时只记录“未检查”，不猜测。检查不解析自然语言、不访问网络。
 - 画布持久化当前契约：决策解答可把 `fieldValue` 写回契约，后续门禁可省略 `contract` 直接校验画布
 - CCS 下游影响预览：决策选项携带 `thor` / `magni` 将触发的校验项
 - Mimir 推荐：决策节点自动带 `recommendation{optionId,tier,confidence,basis,downstream}`，并保留 `recommendedOptionId` / `recommendationBasis` / `recommendationTier` 兼容字段（策展 S/A + 人工批准的 A 级晋升；P/Rejected 不参与）
@@ -40,7 +41,8 @@ DSH 插件是 Cordis 插件（`apply(ctx, config)`），模型可见工具用 `c
 
 | 工具 | 作用 |
 |---|---|
-| `hermod_advance_stage` | 校验阶段契约；缺失字段返回 `clarification_required` + 决策节点；通过后推进画布 |
+| `hermod_advance_stage` | 校验阶段契约；缺失字段返回 `clarification_required` + 决策节点；`cross_domain` 还会运行跨域一致性检查；通过后推进画布 |
+| `hermod_check_cross_domain` | 只读运行跨域一致性检查，返回 `passed` / `library_version` / `errors` / `evidence` / `checks`，不写画布 |
 | `hermod_get_canvas` | 读取画布：状态、契约、决策节点、解答、风险热点 |
 | `hermod_resolve_decision` | 记录工程师选择：`optionId` / `freeText` / `fieldValue`，可写回契约 |
 | `hermod_resolve_canvas` | 对 `Proposed` 画布执行 `accept` / `reject` |
@@ -80,6 +82,34 @@ interface CanvasSnapshot {
 `HermodCanvasService.proposeTree(canvasId, proposal?, expectedRevision?)` 从契约 `requirement`（可由显式 `proposal` 覆盖）读取需求，调用 `createDesignTree` 生成确定性模板：根功能卡下分「供电与能源 / 主控与感知 / 人机交互 / 结构与装配 / 固件与逻辑」，并建立 5V/3.3V 供电、I2C/UART、机械装配与测试依赖边。生成结果通过 `CanvasStore.attachTree` 写入 `tree`，`revision + 1`，`Accepted` / `Rejected` 自动打回 `Draft`，同时发出 `revised` 画布事件供 Kvasir 留痕。相同需求生成相同骨架，便于后续编辑产生可审阅的 diff。
 
 设计树编辑是纯函数 + 原子写回：`moveCard` 改父级/顺序并重排兄弟 `order`，拒绝根移动、自指与移入后代；`connectCards` 校验边类型（provides→power / interface→data / mechanical→mechanical）、端口存在性与方向（源不得为 in、目标不得为 out），重复连接拒绝；`disconnectEdge` 删除指定连接；`setCardStatus` 只允许显式状态迁移（Proposed → Accepted/Rejected，Accepted/Rejected → Proposed）。`cardReadiness` 返回 `{ready,blockers}`：父卡片与所有入边的源卡片必须处于 Accepted/Verified/Frozen，否则给出可读阻塞原因。
+
+## 跨域一致性检查（M19-A）
+
+`src/cross-domain.ts` 是纯函数，输入 `DesignTree` 与契约，输出 `CrossDomainReport`：
+
+```ts
+interface CrossDomainReport {
+  passed: boolean
+  library_version: string
+  errors: CrossDomainError[]
+  evidence: { kind: string; detail: string }[]
+  checks: CrossDomainCheck[]
+}
+```
+
+检查规则：
+
+1. **方向**：`provides` / `interface` 边的源端口不能是 `in`，目标端口不能是 `out`。
+2. **类型**：两端端口 `kind` 必须一致（power / data / mechanical）。
+3. **电压**：两端都是 power 且源选型有 `voltageOut`、目标有 `voltageMin`/`voltageMax` 时，源输出必须落在目标范围内（容差 0.05 V）。
+4. **协议**：两端都是 data 时，特定端口（`i2c`/`uart`/`usb`/`spi`/`gpio` 等）与选型 `interfaces` 必须同时支持；契约 BOM 绑定的器件若不支持其端口也会失败。
+5. **功率预算**：契约 `powerBudget`（数字或 `{peakCurrentA|peakCurrent}`）不得超过已绑定 `power.*` 选型中最大的 `currentMax`；这是容量检查，不累加负载。
+
+错误码：`INTERFACE_DIRECTION_MISMATCH`、`INTERFACE_KIND_MISMATCH`、`INTERFACE_VOLTAGE_MISMATCH`、`INTERFACE_PROTOCOL_MISMATCH`、`POWER_BUDGET_EXCEEDED`；只读工具在画布不存在时返回 `CANVAS_NOT_FOUND`。
+
+`cross_domain` 门禁把这些错误转换为 CCS 决策节点（字段 `interfaces.<edgeId>`，功率预算为 `interfaces.power_budget_exceeded`）与 `Critical` 热点，选项为 `adjust_upstream` / `adjust_downstream` / `add_adapter` / `defer_with_risk`（功率预算为 `increase_source` / `reduce_load` / `defer_with_risk`）。选项只记录决策，不会自动改写设计；工程师需修改选型或连接后重新运行门禁。
+
+当前边界：检查只使用显式端口与选型快照，不推断自然语言；机械装配孔/连接器禁区与固件引脚↔网表一致性留到 M19-A2；每张卡只有一个主选型，因此不会推断同一电源卡不同输出端口的具体电压。
 
 ## 画布服务与 Web RPC
 
@@ -251,7 +281,8 @@ npx @deepseek-ai/dsh@0.2.2-rc.5 --patch /tmp/hermod.cordis.yml --profile web --n
 - `src/advance-stage.ts` — 门禁核心逻辑（契约校验 + 执行器证据，无传输依赖）
 - `src/executors.ts` — 执行器服务 key、证据规则类型与证据信封校验
 - `src/schemas.ts` — 共享输出 Schema
-- `src/tools.ts` — 5 个工具与模型可见渲染
+- `src/cross-domain.ts` — 跨域一致性纯函数、错误码与 CCS 选项
+- `src/tools.ts` — 6 个工具与模型可见渲染
 - `src/events.ts` — `hermod/canvas-event` 契约
 - `src/config.ts` — Schemastery 配置
 - `tests/` — 状态机、门禁、CCS 集成、真实 `defineTool` 执行链路

@@ -64,6 +64,7 @@ describe('heimdall plugin registration', () => {
     const registered = registerWithFakeContext()
     expect(registered.map((tool) => tool.name).sort()).toEqual([
       'hermod_advance_stage',
+      'hermod_check_cross_domain',
       'hermod_get_canvas',
       'hermod_resolve_canvas',
       'hermod_resolve_decision',

@@ -12,6 +12,8 @@ import type {
 } from '../src/executors.js'
 import { DEFAULT_IMPACT_RULES, DEFAULT_MODULE_IMPACT_RULES } from '../src/impacts.js'
 import { DEFAULT_STAGE_REQUIREMENTS } from '../src/stages.js'
+import type { DesignCard, DesignTree } from '../src/design-tree.js'
+import { selectionFromCandidate } from '../src/selection.js'
 
 function makeConfig(overrides: Partial<Config> = {}): Config {
   return {
@@ -417,5 +419,136 @@ describe('runAdvanceStage executor evidence', () => {
     expect(result.passed).toBe(false)
     expect(result.blocking.kind).toBe('evidence_unavailable')
     expect(result.canvas?.state).toBe('Draft')
+  })
+})
+
+function consistencyTree(sourceVoltage: number): DesignTree {
+  const root: DesignCard = {
+    id: 'root',
+    parentId: null,
+    kind: 'function',
+    title: '产品',
+    order: 0,
+    contract: {},
+    ports: [],
+    status: 'Proposed',
+  }
+  const power: DesignCard = {
+    id: 'power',
+    parentId: 'root',
+    kind: 'electrical',
+    title: '电源',
+    order: 0,
+    contract: {},
+    ports: [{ id: 'power-out', kind: 'power', direction: 'out' }],
+    status: 'Proposed',
+    selectionType: 'power.distribution',
+    selection: selectionFromCandidate(
+      {
+        id: 'c_power',
+        mpn: 'LDO',
+        manufacturer: 'Test',
+        attributes: { voltageOut: sourceVoltage, currentMax: 1 },
+      },
+      'power.distribution',
+      1,
+      '2026-12-08T00:00:00.000Z',
+    ),
+  }
+  const mcu: DesignCard = {
+    id: 'mcu',
+    parentId: 'root',
+    kind: 'function',
+    title: '主控',
+    order: 1,
+    contract: {},
+    ports: [{ id: 'power-in', kind: 'power', direction: 'in' }],
+    status: 'Proposed',
+    selectionType: 'compute.mcu',
+    selection: selectionFromCandidate(
+      {
+        id: 'c_mcu',
+        mpn: 'MCU',
+        manufacturer: 'Test',
+        attributes: { voltageMin: 3, voltageMax: 3.6 },
+      },
+      'compute.mcu',
+      1,
+      '2026-12-08T00:00:00.000Z',
+    ),
+  }
+  return {
+    rootId: 'root',
+    cards: [root, power, mcu],
+    edges: [
+      {
+        id: 'e1',
+        from: 'power',
+        to: 'mcu',
+        kind: 'provides',
+        fromPort: 'power-out',
+        toPort: 'power-in',
+      },
+    ],
+  }
+}
+
+describe('runAdvanceStage cross-domain consistency', () => {
+  it('turns a voltage mismatch into a CCS decision node and Critical hotspot', async () => {
+    const deps = makeDeps()
+    const canvas = deps.store.open({ stage: 'cross_domain' })
+    deps.store.attachTree(canvas.id, consistencyTree(5))
+
+    const result = await runAdvanceStage(
+      {
+        stage: 'cross_domain',
+        canvasId: canvas.id,
+        contract: { interfaces: 'I2C' },
+      },
+      deps,
+    )
+
+    expect(result.passed).toBe(false)
+    expect(result.clarificationRequired).toBe(true)
+    expect(result.blocking.kind).toBe('clarification_required')
+    expect(result.blocking.reason).toContain('INTERFACE_VOLTAGE_MISMATCH')
+    expect(result.decisionNodes).toHaveLength(1)
+    expect(result.decisionNodes[0]?.field).toBe('interfaces.e1')
+    expect(result.decisionNodes[0]?.options.map((option) => option.id)).toEqual([
+      'adjust_upstream',
+      'adjust_downstream',
+      'add_adapter',
+      'defer_with_risk',
+    ])
+    expect(result.canvas?.state).toBe('Draft')
+    expect(
+      deps.store
+        .get(canvas.id)
+        .riskHotspots.some(
+          (hotspot) =>
+            hotspot.level === 'Critical' &&
+            hotspot.reason.includes('INTERFACE_VOLTAGE_MISMATCH'),
+        ),
+    ).toBe(true)
+  })
+
+  it('passes and proposes when the tree is consistent', async () => {
+    const deps = makeDeps()
+    const canvas = deps.store.open({ stage: 'cross_domain' })
+    deps.store.attachTree(canvas.id, consistencyTree(3.3))
+
+    const result = await runAdvanceStage(
+      {
+        stage: 'cross_domain',
+        canvasId: canvas.id,
+        contract: { interfaces: 'I2C' },
+      },
+      deps,
+    )
+
+    expect(result.passed).toBe(true)
+    expect(result.clarificationRequired).toBe(false)
+    expect(result.decisionNodes).toEqual([])
+    expect(result.canvas?.state).toBe('Proposed')
   })
 })

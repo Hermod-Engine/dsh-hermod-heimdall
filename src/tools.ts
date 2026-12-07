@@ -18,6 +18,12 @@ import {
 import type { AdvanceStageInput, AdvanceStageResult } from './advance-stage.js'
 import type { RecommendationRequest, RecommendationResult } from './recommendation.js'
 import type { RunEvidence } from './executors.js'
+import {
+  CROSS_DOMAIN_CHECK_KINDS,
+  CROSS_DOMAIN_LIBRARY_VERSION,
+  checkCrossDomain,
+  type CrossDomainReport,
+} from './cross-domain.js'
 import { CANVAS_STATES, EXECUTORS, IMPACT_LEVELS } from './canvas.js'
 import { CANVAS_MUTATION_OUTPUT_SCHEMA } from './schemas.js'
 import { DESIGN_STAGES } from './stages.js'
@@ -370,6 +376,105 @@ export function createAdvanceStageTool(deps: HeimdallToolDeps): ToolDefinition {
       }
 
       return result
+    },
+  })
+}
+
+/**
+ * Read-only cross-domain consistency check. The stage gate uses the same
+ * function and turns failures into CCS decision nodes; this tool exposes the
+ * raw structured report without mutating the canvas.
+ */
+export function createCrossDomainTool(deps: HeimdallToolDeps): ToolDefinition {
+  return defineTool({
+    name: 'hermod_check_cross_domain',
+    description:
+      'Run the deterministic cross-domain consistency check over a canvas design tree. Compares typed ports and selection attribute snapshots on provides/interface/depends edges (direction, kind, voltage, protocol) and checks the contract power budget against bound power-source capacity. Read-only: it never writes the canvas. Use hermod_advance_stage with stage cross_domain to record conflicts as CCS decision nodes.',
+    parameters: {
+      canvasId: {
+        type: 'string',
+        required: true,
+        description: 'Canvas whose design tree and contract should be checked.',
+      },
+    },
+    output: {
+      schema: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          passed: { type: 'boolean', required: true },
+          library_version: { type: 'string', required: true },
+          errors: {
+            type: 'array',
+            required: true,
+            items: {
+              type: 'object',
+              additionalProperties: false,
+              properties: {
+                code: { type: 'string', required: true },
+                message: { type: 'string', required: true },
+                edgeId: { type: 'string' },
+                fromCardId: { type: 'string' },
+                toCardId: { type: 'string' },
+              },
+            },
+          },
+          evidence: {
+            type: 'array',
+            required: true,
+            items: {
+              type: 'object',
+              additionalProperties: false,
+              properties: {
+                kind: { type: 'string', required: true },
+                detail: { type: 'string', required: true },
+              },
+            },
+          },
+          checks: {
+            type: 'array',
+            required: true,
+            items: {
+              type: 'object',
+              additionalProperties: false,
+              properties: {
+                kind: { type: 'string', required: true, enum: CROSS_DOMAIN_CHECK_KINDS },
+                passed: { type: 'boolean', required: true },
+                detail: { type: 'string', required: true },
+                edgeId: { type: 'string' },
+              },
+            },
+          },
+        },
+      },
+      render: (_args, value: CrossDomainReport) => [
+        {
+          type: 'text',
+          text: `${value.passed ? 'PASS' : 'FAIL'} cross-domain: ${value.checks.length} check(s), ${value.errors.length} error(s).${
+            value.errors.length > 0
+              ? ` ${value.errors.map((error) => error.code).join(', ')}.`
+              : ''
+          }`,
+        },
+      ],
+    },
+    async execute(args) {
+      if (!deps.store.has(args.canvasId)) {
+        return {
+          passed: false,
+          library_version: CROSS_DOMAIN_LIBRARY_VERSION,
+          errors: [
+            {
+              code: 'CANVAS_NOT_FOUND',
+              message: `Canvas ${args.canvasId} does not exist.`,
+            },
+          ],
+          evidence: [],
+          checks: [],
+        }
+      }
+      const canvas = deps.store.get(args.canvasId)
+      return checkCrossDomain(canvas.tree, canvas.contract)
     },
   })
 }
