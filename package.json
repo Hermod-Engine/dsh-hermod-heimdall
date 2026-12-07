@@ -1,6 +1,7 @@
 {
   "name": "dsh-hermod-heimdall",
   "version": "0.1.0",
+  "license": "Apache-2.0",
   "description": "Hermod gatekeeper plugin: design-stage state machine, contract gates, and clarification decision nodes.",
   "type": "module",
   "main": "./lib/index.js",
