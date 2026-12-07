@@ -149,8 +149,13 @@ export type {
   SelectionCandidateInput,
   SelectionReviewBatchOutcome,
   SelectionReviewCardView,
+  SelectionReviewCompareCanvas,
+  SelectionReviewCompareCard,
+  SelectionReviewCompareDifference,
+  SelectionReviewCompareOutcome,
   SelectionReviewPending,
   SelectionReviewsOutcome,
+  SelectionReviewUndoBatchOutcome,
   SelectionReviewUndoOutcome,
 } from './canvas-service.js'
 export { CANVAS_RPC_CHANNEL, registerCanvasRpc } from './canvas-rpc.js'

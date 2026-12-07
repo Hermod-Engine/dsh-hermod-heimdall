@@ -951,6 +951,139 @@ describe('selection candidates and binding', () => {
     ).rejects.toMatchObject({ code: 'CANVAS_INVALID_INPUT' })
   })
 
+  it('batch-undoes the latest switches across multiple cards', async () => {
+    const { service, store, canvasId, cardId, review } = await openSelectionReview()
+    await service.answer(canvasId, review.id, { optionId: 'switch:RP2040' })
+
+    const firmware = store
+      .get(canvasId)
+      .tree!.cards.find((card) => card.title === '固件架构')!
+    service.setTreeCardSelectionType(canvasId, firmware.id, 'compute.mcu')
+    service.bindSelection(canvasId, {
+      cardId: firmware.id,
+      candidate,
+      quantity: 1,
+    })
+    service.addAlternate(canvasId, {
+      cardId: firmware.id,
+      candidate: alternateCandidate,
+      reason: '缺货替代',
+    })
+    service.setSelectionLock(canvasId, firmware.id, false)
+    store.recordClarifications(canvasId, [
+      {
+        field: `selection-review.${firmware.id}`,
+        title: `选型复核：${firmware.title}`,
+        evidence: '批量撤销测试',
+        options: [
+          {
+            id: 'keep',
+            label: '保留',
+            description: '保留主选型。',
+            cost: 'low',
+            risk: 'low',
+            downstream: [],
+          },
+          {
+            id: 'switch:RP2040',
+            label: '切换为 RP2040',
+            description: '切换。',
+            cost: 'medium',
+            risk: 'medium',
+            downstream: [],
+          },
+          {
+            id: 'defer',
+            label: '暂缓',
+            description: '暂缓。',
+            cost: 'low',
+            risk: 'medium',
+            downstream: [],
+          },
+        ],
+      },
+    ])
+    const secondReview = store
+      .get(canvasId)
+      .decisionNodes.find(
+        (node) =>
+          node.field === `selection-review.${firmware.id}` &&
+          node.resolution === undefined,
+      )!
+    await service.answer(canvasId, secondReview.id, { optionId: 'switch:RP2040' })
+
+    const switched = store.get(canvasId)
+    for (const id of [cardId, firmware.id]) {
+      expect(
+        switched.tree!.cards.find((card) => card.id === id)?.selection?.mpn,
+      ).toBe('RP2040')
+    }
+
+    await expect(
+      service.undoSelectionReviews(canvasId, { cardIds: [cardId, firmware.id] }),
+    ).rejects.toMatchObject({ code: 'CANVAS_SELECTION_INVALID' })
+
+    for (const id of [cardId, firmware.id]) {
+      service.setSelectionLock(canvasId, id, false)
+    }
+    const batch = await service.undoSelectionReviews(canvasId, {})
+    expect(batch.undone).toHaveLength(2)
+    expect(batch.skipped).toEqual([])
+    for (const id of [cardId, firmware.id]) {
+      const card = batch.snapshot.tree!.cards.find((entry) => entry.id === id)!
+      expect(card.selection?.mpn).toBe('ESP32-S3-WROOM-1-N8R8')
+      expect(card.alternates).toEqual(
+        expect.arrayContaining([expect.objectContaining({ mpn: 'RP2040' })]),
+      )
+    }
+  })
+
+  it('compares selection and review state across canvases', async () => {
+    const { service, store } = makeService([])
+    const openCanvas = (name: string, mpn: 'esp32' | 'rp2040') => {
+      const canvas = store.open({ stage: 'sourcing' })
+      store.setContract(canvas.id, { requirement: { name } })
+      const withTree = service.proposeTree(canvas.id)
+      const mcu = withTree.tree!.cards.find((card) => card.title === '主控单元')!
+      service.bindSelection(canvas.id, {
+        cardId: mcu.id,
+        candidate: mpn === 'esp32' ? candidate : alternateCandidate,
+        quantity: 1,
+      })
+      return { canvasId: canvas.id, cardId: mcu.id }
+    }
+    const left = openCanvas('左画布', 'esp32')
+    const right = openCanvas('右画布', 'rp2040')
+    store.recordSelectionReview(left.canvasId, {
+      cardId: left.cardId,
+      decisionId: 'dn_left',
+      choice: 'switch',
+      previousMpn: 'ESP32-S3-WROOM-1-N8R8',
+      selectedMpn: 'RP2040',
+    })
+
+    const compared = service.compareSelectionReviews([left.canvasId, right.canvasId])
+    expect(compared.summary).toMatchObject({
+      canvasCount: 2,
+      cardCount: 1,
+      differingCards: 1,
+    })
+    expect(compared.canvases.map((entry) => entry.title)).toEqual(['左画布', '右画布'])
+    expect(compared.differences).toEqual([
+      expect.objectContaining({
+        title: '主控单元',
+        kind: 'selection',
+        values: [
+          expect.objectContaining({ canvasId: left.canvasId, mpn: 'ESP32-S3-WROOM-1-N8R8' }),
+          expect.objectContaining({ canvasId: right.canvasId, mpn: 'RP2040' }),
+        ],
+      }),
+    ])
+    expect(() => service.compareSelectionReviews([])).toThrowError(
+      /at least one canvas/i,
+    )
+  })
+
   it('refreshes simulated quotes and recomputes BOM risks', async () => {
     const store = makeStore()
     const calls: Record<string, unknown>[] = []
