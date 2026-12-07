@@ -937,7 +937,7 @@ describe('debug sessions', () => {
     expect(conflict.error.code).toBe('CANVAS_REVISION_CONFLICT')
   })
 
-  it('runs the firmware manifest check and persists its report', () => {
+  it('runs the firmware manifest check and persists its report', async () => {
     const root = mkdtempSync(join(tmpdir(), 'heimdall-firmware-service-'))
     writeFileSync(
       join(root, 'hermod.firmware.json'),
@@ -950,10 +950,10 @@ describe('debug sessions', () => {
     store.setContract(canvas.id, { firmwarePath: root })
     const service = new HermodCanvasService(store)
 
-    const outcome = service.firmwareCheck(canvas.id)
+    const outcome = await service.firmwareCheck(canvas.id)
     expect(outcome.report).toMatchObject({
       passed: true,
-      library_version: 'hermod-firmware-check@0.1.0',
+      library_version: 'hermod-firmware-check@0.2.0',
     })
     expect(outcome.snapshot.contract.firmwareCheck).toMatchObject({
       passed: true,
@@ -961,7 +961,56 @@ describe('debug sessions', () => {
     })
 
     const missing = store.open({ stage: 'debug' })
-    expect(() => service.firmwareCheck(missing.id)).toThrowError(CanvasError)
+    await expect(service.firmwareCheck(missing.id)).rejects.toThrowError(CanvasError)
+  })
+
+  it('cross-checks firmware pins against the schematic netlist', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'heimdall-firmware-pins-'))
+    writeFileSync(
+      join(root, 'hermod.firmware.json'),
+      JSON.stringify({
+        language: 'c',
+        target: 'esp32-s3',
+        entry: 'main.c',
+        mcuRef: 'U1',
+        pins: [{ pin: '1', net: 'SDA' }],
+      }),
+      'utf8',
+    )
+    writeFileSync(join(root, 'main.c'), 'int main(void) { return 0; }', 'utf8')
+    const svgPath = join(root, 'schematic.svg')
+    writeFileSync(svgPath, '<svg xmlns="http://www.w3.org/2000/svg"></svg>', 'utf8')
+
+    const store = makeStore()
+    const canvas = store.open({ stage: 'cross_domain' })
+    store.setContract(canvas.id, {
+      firmwarePath: root,
+      schematicPath: '/tmp/hermod-connected.kicad_sch',
+    })
+    const service = new HermodCanvasService(store, {
+      runSchematic: async () => ({
+        passed: true,
+        details: {
+          svgPath,
+          components: [{ ref: 'U1', value: 'MCU' }],
+          nets: [{ code: '1', name: 'SDA', class: '', nodes: [] }],
+          wires: [],
+          pins: [
+            { ref: 'U1', pin: '1', x: 0, y: 0, netCode: '1', netName: 'SDA' },
+          ],
+        },
+      }),
+    })
+
+    const outcome = await service.firmwareCheck(canvas.id)
+    expect(outcome.report).toMatchObject({
+      passed: true,
+      pinCheck: { mcuRef: 'U1', declared: 1, matched: 1, mismatched: 0, missing: 0 },
+    })
+    expect(outcome.snapshot.contract.firmwareCheck).toMatchObject({
+      passed: true,
+      pinCheck: { matched: 1 },
+    })
   })
 
   it('applies upgrade decisions into the card contract and defers with a hotspot', () => {

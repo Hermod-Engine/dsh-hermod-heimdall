@@ -71,6 +71,7 @@ import {
 } from './selection.js'
 import type { DesignCardPort } from './design-tree.js'
 import {
+  applyFirmwarePinCheck,
   checkFirmwareProject,
   type FirmwareCheckReport,
 } from './firmware.js'
@@ -774,8 +775,11 @@ export interface CanvasService {
     expectedRevision?: number,
     signal?: AbortSignal,
   ): Promise<CanvasDrawingOutcome>
-  /** Run the deterministic firmware manifest check and persist its report. */
-  firmwareCheck(canvasId: string, expectedRevision?: number): CanvasFirmwareOutcome
+  /** Run the deterministic firmware manifest and optional pin check, then persist the report. */
+  firmwareCheck(
+    canvasId: string,
+    expectedRevision?: number,
+  ): Promise<CanvasFirmwareOutcome>
   /** Read one generated SVG back without mutating the canvas. */
   previewDrawing(
     canvasId: string,
@@ -1425,7 +1429,10 @@ export class HermodCanvasService implements CanvasService {
     return { artifact, path: record.path, svg, bytes }
   }
 
-  firmwareCheck(canvasId: string, expectedRevision?: number): CanvasFirmwareOutcome {
+  async firmwareCheck(
+    canvasId: string,
+    expectedRevision?: number,
+  ): Promise<CanvasFirmwareOutcome> {
     const canvas = this.#store.get(canvasId)
     const path =
       typeof canvas.contract.firmwarePath === 'string'
@@ -1437,7 +1444,48 @@ export class HermodCanvasService implements CanvasService {
         `Canvas ${canvasId} has no firmwarePath; fill the firmware contract first.`,
       )
     }
-    const report = checkFirmwareProject(path, new Date().toISOString())
+    let report = checkFirmwareProject(path, new Date().toISOString())
+    const declaredPins = report.manifest?.pins
+    if (declaredPins !== undefined && declaredPins.length > 0) {
+      const schematicPath =
+        typeof canvas.contract.schematicPath === 'string'
+          ? canvas.contract.schematicPath.trim()
+          : ''
+      if (schematicPath === '') {
+        report = {
+          ...report,
+          passed: false,
+          errors: [
+            ...report.errors,
+            {
+              code: 'FIRMWARE_SCHEMATIC_MISSING',
+              message:
+                'manifest 声明了 pins[]，但契约缺少 schematicPath，无法交叉校验引脚。',
+            },
+          ],
+        }
+      } else {
+        try {
+          const schematic = await this.schematic(canvasId)
+          report = applyFirmwarePinCheck(report, schematic.pins)
+        } catch (error) {
+          report = {
+            ...report,
+            passed: false,
+            errors: [
+              ...report.errors,
+              {
+                code: 'FIRMWARE_SCHEMATIC_UNAVAILABLE',
+                message:
+                  error instanceof Error
+                    ? error.message
+                    : String(error),
+              },
+            ],
+          }
+        }
+      }
+    }
     const snapshot = this.#store.setContract(
       canvasId,
       { firmwareCheck: report as unknown as JsonValue },
@@ -2254,7 +2302,7 @@ export async function dispatchCanvas(
           value: service.bomExport(readString(input, 'canvasId')) as unknown as JsonValue,
         }
       case 'firmware.check': {
-        const outcome = service.firmwareCheck(
+        const outcome = await service.firmwareCheck(
           readString(input, 'canvasId'),
           readOptionalNumber(input, 'expectedRevision'),
         )

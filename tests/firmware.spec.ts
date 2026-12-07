@@ -2,7 +2,14 @@ import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { checkFirmwareProject } from '../src/firmware.js'
+import {
+  applyFirmwarePinCheck,
+  checkFirmwarePins,
+  checkFirmwareProject,
+  readFirmwareCheck,
+  type FirmwareManifest,
+  type FirmwarePinSource,
+} from '../src/firmware.js'
 
 const NOW = '2026-12-04T00:00:00.000Z'
 
@@ -30,7 +37,7 @@ describe('firmware manifest check', () => {
     const report = checkFirmwareProject(root, NOW)
     expect(report).toMatchObject({
       passed: true,
-      library_version: 'hermod-firmware-check@0.1.0',
+      library_version: 'hermod-firmware-check@0.2.0',
       manifest: { language: 'c', target: 'esp32-s3', entry: 'src/main.c' },
       checkedAt: NOW,
     })
@@ -88,6 +95,124 @@ describe('firmware manifest check', () => {
     expect(checkFirmwareProject(root, NOW)).toMatchObject({
       passed: false,
       errors: [{ code: 'FIRMWARE_MANIFEST_INVALID' }],
+    })
+  })
+
+  it('parses optional mcuRef and pins and rejects duplicate pins', () => {
+    const root = project(
+      {
+        language: 'c',
+        target: 'esp32-s3',
+        entry: 'src/main.c',
+        mcuRef: 'U1',
+        pins: [
+          { pin: '1', net: 'SDA', function: 'i2c.sda' },
+          { pin: '1', net: 'SCL' },
+        ],
+      },
+      { 'src/main.c': 'int main(void) { return 0; }' },
+    )
+    const report = checkFirmwareProject(root, NOW)
+
+    expect(report.passed).toBe(false)
+    expect(report.errors.map((error) => error.code)).toEqual([
+      'FIRMWARE_PIN_DUPLICATE',
+    ])
+    expect(report.manifest).toMatchObject({
+      mcuRef: 'U1',
+      pins: [{ pin: '1', net: 'SDA', function: 'i2c.sda' }],
+    })
+  })
+})
+
+const MANIFEST: FirmwareManifest = {
+  language: 'c',
+  target: 'esp32-s3',
+  entry: 'src/main.c',
+  sources: ['src/main.c'],
+  mcuRef: 'U1',
+  pins: [
+    { pin: '1', net: 'SDA' },
+    { pin: '2', net: 'SCL' },
+  ],
+}
+
+const SCHEMATIC_PINS: FirmwarePinSource[] = [
+  { ref: 'U1', pin: '1', netName: 'SDA' },
+  { ref: 'U1', pin: '2', netName: 'SCL' },
+  { ref: 'U1', pin: '3', netName: 'GPIO3' },
+  { ref: 'R1', pin: '1', netName: 'SDA' },
+]
+
+describe('firmware pin consistency', () => {
+  it('matches declared pins and reports unused schematic pins', () => {
+    const result = checkFirmwarePins(MANIFEST, SCHEMATIC_PINS)
+
+    expect(result.errors).toEqual([])
+    expect(result.pinCheck).toEqual({
+      mcuRef: 'U1',
+      declared: 2,
+      matched: 2,
+      mismatched: 0,
+      missing: 0,
+      unused: 1,
+    })
+    expect(result.evidence[0]?.kind).toBe('pin')
+  })
+
+  it('reports missing pins and net mismatches', () => {
+    const result = checkFirmwarePins(
+      {
+        ...MANIFEST,
+        pins: [
+          { pin: '1', net: 'SDA' },
+          { pin: '2', net: 'WRONG' },
+          { pin: '9', net: 'GPIO9' },
+        ],
+      },
+      SCHEMATIC_PINS,
+    )
+
+    expect(result.errors.map((error) => error.code)).toEqual([
+      'FIRMWARE_PIN_NET_MISMATCH',
+      'FIRMWARE_PIN_MISSING',
+    ])
+    expect(result.pinCheck).toMatchObject({ matched: 1, mismatched: 1, missing: 1 })
+  })
+
+  it('requires mcuRef and a matching schematic component', () => {
+    expect(
+      checkFirmwarePins({ ...MANIFEST, mcuRef: undefined }, SCHEMATIC_PINS).errors,
+    ).toEqual([expect.objectContaining({ code: 'FIRMWARE_MCU_MISSING' })])
+
+    expect(
+      checkFirmwarePins({ ...MANIFEST, mcuRef: 'U9' }, SCHEMATIC_PINS).errors,
+    ).toEqual([expect.objectContaining({ code: 'FIRMWARE_MCU_MISSING' })])
+  })
+
+  it('merges pin errors into a project report and survives persistence', () => {
+    const root = project(
+      {
+        language: 'c',
+        target: 'esp32-s3',
+        entry: 'src/main.c',
+        mcuRef: 'U1',
+        pins: [{ pin: '1', net: 'WRONG' }],
+      },
+      { 'src/main.c': 'int main(void) { return 0; }' },
+    )
+    const projectReport = checkFirmwareProject(root, NOW)
+    const merged = applyFirmwarePinCheck(projectReport, SCHEMATIC_PINS)
+
+    expect(merged.passed).toBe(false)
+    expect(merged.errors.map((error) => error.code)).toEqual([
+      'FIRMWARE_PIN_NET_MISMATCH',
+    ])
+    expect(merged.pinCheck).toMatchObject({ mcuRef: 'U1', mismatched: 1 })
+    expect(readFirmwareCheck(merged)).toMatchObject({
+      passed: false,
+      manifest: { mcuRef: 'U1', pins: [{ pin: '1', net: 'WRONG' }] },
+      pinCheck: { mcuRef: 'U1', mismatched: 1 },
     })
   })
 })

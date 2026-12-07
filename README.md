@@ -2,11 +2,12 @@
 
 Hermod 的编排与门禁插件：维护设计阶段状态机、校验阶段契约、生成 CCS 决策节点，并维护画布状态。它不包含任何电子或机械设计逻辑。
 
-## 当前状态（Milestone 19-A：跨域一致性门禁）
+## 当前状态（Milestone 19-A2：固件引脚一致性）
 
 - DSH/Cordis 插件骨架：`name = 'hermod-heimdall'`，`inject = ['tools']`
 - 6 个工具：`hermod_advance_stage`、`hermod_check_cross_domain`、`hermod_get_canvas`、`hermod_resolve_decision`、`hermod_resolve_canvas`、`hermod_revise_proposal`
 - 跨域一致性门禁（M19-A）：`cross_domain` 阶段在契约字段齐全后，对设计树的 `provides` / `interface` / `depends` 显式连接做确定性检查——端口方向、端口类型、电源轨电压（源 `voltageOut` 对目标 `voltageMin`/`voltageMax`，0.05 V 容差）、数据协议（特定端口与选型 `interfaces` 必须同时支持），并把契约 `powerBudget` 峰值电流与已绑定电源的最大 `currentMax` 对照。冲突生成 CCS 决策节点（`interfaces.<edgeId>`）与 `Critical` 热点，阻断阶段推进；无选型快照或缺少端口时只记录“未检查”，不猜测。检查不解析自然语言、不访问网络。
+- 固件引脚一致性（M19-A2）：`hermod.firmware.json` 新增可选 `mcuRef` 与 `pins[]{pin,net,function?}`；`firmware.check` 在声明 `pins[]` 时读取契约 `schematicPath`，调用 Thor 原理图导出的 `pins[]`，按 `mcuRef` 过滤 MCU 引脚并逐条比对网络。错误码 `FIRMWARE_MCU_MISSING`/`FIRMWARE_PIN_DUPLICATE`/`FIRMWARE_PIN_MISSING`/`FIRMWARE_PIN_NET_MISMATCH`/`FIRMWARE_SCHEMATIC_MISSING`/`FIRMWARE_SCHEMATIC_UNAVAILABLE`；结果带 `pinCheck{mcuRef,declared,matched,mismatched,missing,unused}`。只做确定性比对，不执行构建。
 - 画布持久化当前契约：决策解答可把 `fieldValue` 写回契约，后续门禁可省略 `contract` 直接校验画布
 - CCS 下游影响预览：决策选项携带 `thor` / `magni` 将触发的校验项
 - Mimir 推荐：决策节点自动带 `recommendation{optionId,tier,confidence,basis,downstream}`，并保留 `recommendedOptionId` / `recommendationBasis` / `recommendationTier` 兼容字段（策展 S/A + 人工批准的 A 级晋升；P/Rejected 不参与）
@@ -109,7 +110,36 @@ interface CrossDomainReport {
 
 `cross_domain` 门禁把这些错误转换为 CCS 决策节点（字段 `interfaces.<edgeId>`，功率预算为 `interfaces.power_budget_exceeded`）与 `Critical` 热点，选项为 `adjust_upstream` / `adjust_downstream` / `add_adapter` / `defer_with_risk`（功率预算为 `increase_source` / `reduce_load` / `defer_with_risk`）。选项只记录决策，不会自动改写设计；工程师需修改选型或连接后重新运行门禁。
 
-当前边界：检查只使用显式端口与选型快照，不推断自然语言；机械装配孔/连接器禁区与固件引脚↔网表一致性留到 M19-A2；每张卡只有一个主选型，因此不会推断同一电源卡不同输出端口的具体电压。
+当前边界：检查只使用显式端口与选型快照，不推断自然语言；机械装配孔/连接器禁区尚未接入；每张卡只有一个主选型，因此不会推断同一电源卡不同输出端口的具体电压。
+
+## 固件引脚一致性（M19-A2）
+
+`hermod.firmware.json` 可选声明 MCU 与引脚契约：
+
+```json
+{
+  "language": "c",
+  "target": "esp32s3",
+  "entry": "src/main.c",
+  "sources": ["src/main.c"],
+  "mcuRef": "U1",
+  "pins": [
+    { "pin": "4", "net": "I2C_SDA", "function": "i2c.sda" },
+    { "pin": "5", "net": "I2C_SCL", "function": "i2c.scl" }
+  ]
+}
+```
+
+`firmware.check` 的行为：
+
+1. 清单检查通过后，若 `pins[]` 非空，要求契约 `schematicPath`，否则返回 `FIRMWARE_SCHEMATIC_MISSING`。
+2. 通过 `hermodElectrical.exportSchematic` 获取 Thor 解析的 `pins[{ref,pin,netName}]`；Thor 缺失或导出失败返回 `FIRMWARE_SCHEMATIC_UNAVAILABLE`。
+3. 只比对 `mcuRef` 对应的元件；找不到该元件返回 `FIRMWARE_MCU_MISSING`。
+4. `pin` 精确匹配（空格裁剪），`net` 必须与原理图 `netName` 完全一致；缺失返回 `FIRMWARE_PIN_MISSING`，不一致返回 `FIRMWARE_PIN_NET_MISMATCH`。
+5. 未在 manifest 声明的原理图 MCU 引脚只计入 `pinCheck.unused`，不阻断；重复 `pin` 返回 `FIRMWARE_PIN_DUPLICATE`。
+6. `pinCheck{mcuRef,declared,matched,mismatched,missing,unused}` 与错误/证据一起写入 `contract.firmwareCheck`，不执行构建命令。
+
+比较的是原理图符号的引脚编号/名称，因此 manifest 的 `pin` 应与 `.kicad_sch` 中该元件引脚的编号（如 `4` 或 `GPIO4`）一致；网络名以 KiCad 生成的 `netName` 为准。
 
 ## 画布服务与 Web RPC
 
@@ -127,7 +157,7 @@ Heimdall 通过 `ctx.provide('hermodCanvas', ...)` 暴露 `HermodCanvasService`�
 - `debug.report({canvasId,symptom,cardIds?,expectedRevision?})` 本地定位症状并返回 `{snapshot,case}`；`debug.confirm({canvasId,caseId,suggestionId,evidence,passed})` 记录单条建议（通过必须带证据），`debug.resolve({canvasId,caseId,resolution,evidence})` 记录整体结论；`debug.cases` 只读列出会话。写操作都支持 `expectedRevision` 并打回 `Draft`。
 - `bom.aggregate({canvasId})` 汇总主选型与契约 BOM（MPN+厂商去重、数量求和、报价合并、库存/MOQ/交期风险），每行附带 `alternates[]`；`bom.completeness({canvasId})` 对缺少主选型返回 `SELECTION_MISSING` error，对 procurement 风险返回 warning；`bom.export({canvasId})` 返回确定性 CSV（含替代料与约束原因），供采购下载。
 - 选型硬约束与锁定（M17-B）：`selection.candidates` 在带 `cardId` 时按选择类型的 `requiredAttributes`/`ports` 与卡片 `contract.selectionConstraints` 计算 `eligibility{eligible,missingAttributes,missingPorts,unmetConstraints}`；约束支持 `min`/`max`/`equals`/`includes`。`selection.bind`/`selection.alternate` 拒绝不满足约束的候选（`contract-bom` 合并行豁免）；已锁定的主选型不能直接替换，先 `selection.lock({locked:false})`。绑定会把候选 `attributes`/`ports` 快照写入 `DesignSelection`；`bom.completeness` 对快照不满足当前约束的绑定返回 `BOM_CONSTRAINT_VIOLATION` warning。
-- 固件产物（M17-C）：`firmware.check({canvasId})` 读取契约 `firmwarePath` 并执行确定性清单检查（不运行构建命令）：`hermod.firmware.json` 的 `language/target/entry/sources`、入口与源文件存在性、绝对路径/`..` 逃逸拒绝；结果写入 `contract.firmwareCheck`（`passed`/`errors`/`evidence`/`manifest`/`checkedAt`）。工作区固定产物新增 `firmware`，状态由检查记录派生；失败生成 `check-firmware` 下一动作。错误码含 `FIRMWARE_PATH_MISSING`/`FIRMWARE_MANIFEST_MISSING`/`FIRMWARE_MANIFEST_INVALID`/`FIRMWARE_ENTRY_MISSING`/`FIRMWARE_SOURCE_MISSING`/`FIRMWARE_UNSAFE_PATH`。
+- 固件产物（M17-C / M19-A2）：`firmware.check({canvasId})` 读取契约 `firmwarePath` 并执行确定性清单检查（不运行构建命令）：`hermod.firmware.json` 的 `language/target/entry/sources`、入口与源文件存在性、绝对路径/`..` 逃逸拒绝；结果写入 `contract.firmwareCheck`（`passed`/`errors`/`evidence`/`manifest`/`pinCheck`/`checkedAt`）。声明 `mcuRef`/`pins[]` 时，还会通过 Thor 原理图导出与 `pins[{ref,pin,netName}]` 比对：引脚不存在、网络不一致、MCU 缺失均失败；额外原理图引脚只计入 `pinCheck.unused`，不报错。工作区固定产物 `firmware` 的状态由检查记录派生；失败生成 `check-firmware` 下一动作。清单错误码含 `FIRMWARE_PATH_MISSING`/`FIRMWARE_MANIFEST_MISSING`/`FIRMWARE_MANIFEST_INVALID`/`FIRMWARE_ENTRY_MISSING`/`FIRMWARE_SOURCE_MISSING`/`FIRMWARE_UNSAFE_PATH`；引脚错误码见上。
 - 采购导出（M18-A）：`bom.export({canvasId})` 返回确定性 CSV（`filename`/`rowCount`/`bytes`/`csv`），列为 MPN、厂商、数量、引用卡片、来源、报价、锁定、风险、约束问题与替代料；BOM 行新增 `alternates[]`，按主选型聚合每张卡注册的替代料。导出不写 revision、不访问网络。
 - 替代料晋升（M18-A）：`selection.alternate.promote({canvasId,cardId,mpn})` 先通过 Mimir 重新取候选并校验当前卡片硬约束，再替换主选型；被替换的原主选型自动回到 `alternates[]`（`reason: 原主选型`）。主选型锁定时拒绝晋升，需先 `selection.lock({locked:false})`；候选详情缺失或约束不满足返回 `CANVAS_SELECTION_INVALID`，Mimir 缺失返回 `CANVAS_SELECTION_UNAVAILABLE`。新主选型按 `selectionFromCandidate` 写入属性/端口快照并锁定。
 - `gate({canvasId,stage,contract?})` 与 `hermod_advance_stage` 共用 `runStageGate`：执行契约门禁与 Thor/Magni 证据检查，把最新报告写入 `canvas.gateReports`（每阶段保留一条），并返回 `{result,canvas,report}`。

@@ -10,7 +10,7 @@
 import { readFileSync, statSync } from 'node:fs'
 import { isAbsolute, join, resolve, sep } from 'node:path'
 
-export const FIRMWARE_LIBRARY_VERSION = 'hermod-firmware-check@0.1.0'
+export const FIRMWARE_LIBRARY_VERSION = 'hermod-firmware-check@0.2.0'
 
 export interface FirmwareCheckError {
   code: string
@@ -18,9 +18,26 @@ export interface FirmwareCheckError {
   path?: string
 }
 
+export type FirmwareCheckEvidenceKind =
+  | 'manifest'
+  | 'entry'
+  | 'source'
+  | 'config'
+  | 'pin'
+
 export interface FirmwareCheckEvidence {
-  kind: 'manifest' | 'entry' | 'source' | 'config'
+  kind: FirmwareCheckEvidenceKind
   detail: string
+}
+
+/** One firmware-declared MCU pin and the schematic net it expects. */
+export interface FirmwarePin {
+  /** Pin number/name as drawn in the schematic, e.g. "4" or "GPIO4". */
+  pin: string
+  /** Net name the firmware expects on that pin. */
+  net: string
+  /** Optional firmware function label, e.g. "i2c.sda". */
+  function?: string
 }
 
 export interface FirmwareManifest {
@@ -28,6 +45,27 @@ export interface FirmwareManifest {
   target: string
   entry: string
   sources: string[]
+  /** Reference designator of the MCU component, e.g. "U1". */
+  mcuRef?: string
+  /** Optional pin contract checked against the schematic netlist. */
+  pins?: FirmwarePin[]
+}
+
+/** One schematic pin as returned by Thor's schematic export. */
+export interface FirmwarePinSource {
+  ref: string
+  pin: string
+  netName: string
+}
+
+export interface FirmwarePinCheck {
+  mcuRef: string
+  declared: number
+  matched: number
+  mismatched: number
+  missing: number
+  /** Schematic MCU pins the firmware manifest does not declare. */
+  unused: number
 }
 
 export interface FirmwareCheckReport {
@@ -36,6 +74,7 @@ export interface FirmwareCheckReport {
   errors: FirmwareCheckError[]
   evidence: FirmwareCheckEvidence[]
   manifest?: FirmwareManifest
+  pinCheck?: FirmwarePinCheck
   checkedAt: string
 }
 
@@ -50,6 +89,58 @@ function safeRelative(root: string, value: string): string | undefined {
   const base = resolve(root)
   if (full !== base && !full.startsWith(`${base}${sep}`)) return undefined
   return full
+}
+
+function readPins(
+  value: unknown,
+  path: string,
+  errors: FirmwareCheckError[],
+): FirmwarePin[] | undefined {
+  if (value === undefined) return undefined
+  if (!Array.isArray(value)) {
+    errors.push({
+      code: 'FIRMWARE_MANIFEST_INVALID',
+      message: 'manifest 的 pins 必须是数组。',
+      path,
+    })
+    return undefined
+  }
+  const pins: FirmwarePin[] = []
+  const seen = new Set<string>()
+  for (const item of value) {
+    if (
+      !isRecord(item) ||
+      typeof item.pin !== 'string' ||
+      item.pin.trim() === '' ||
+      typeof item.net !== 'string' ||
+      item.net.trim() === '' ||
+      (item.function !== undefined && typeof item.function !== 'string')
+    ) {
+      errors.push({
+        code: 'FIRMWARE_MANIFEST_INVALID',
+        message: 'pins[] 条目需要非空 pin/net 与可选 function。',
+        path,
+      })
+      continue
+    }
+    const pin = item.pin.trim()
+    if (seen.has(pin)) {
+      errors.push({
+        code: 'FIRMWARE_PIN_DUPLICATE',
+        message: `pins[] 中引脚 ${pin} 重复。`,
+        path,
+      })
+      continue
+    }
+    seen.add(pin)
+    const fn = typeof item.function === 'string' ? item.function.trim() : ''
+    pins.push({
+      pin,
+      net: item.net.trim(),
+      ...(fn === '' ? {} : { function: fn }),
+    })
+  }
+  return pins
 }
 
 function readManifest(
@@ -102,11 +193,120 @@ function readManifest(
   const sources = Array.isArray(parsed.sources)
     ? parsed.sources.filter((item): item is string => typeof item === 'string')
     : []
+  const mcuRef =
+    typeof parsed.mcuRef === 'string' && parsed.mcuRef.trim() !== ''
+      ? parsed.mcuRef.trim()
+      : undefined
+  const pins = readPins(parsed.pins, path, errors)
   evidence.push({
     kind: 'manifest',
-    detail: `${language} · ${target} · entry ${entry}`,
+    detail: `${language} · ${target} · entry ${entry}${
+      pins === undefined ? '' : ` · ${pins.length} pin(s)`
+    }`,
   })
-  return { language, target, entry, sources }
+  return {
+    language,
+    target,
+    entry,
+    sources,
+    ...(mcuRef === undefined ? {} : { mcuRef }),
+    ...(pins === undefined ? {} : { pins }),
+  }
+}
+
+/**
+ * Compare the firmware manifest's optional pin contract with the schematic
+ * pins Thor parsed for the declared MCU. Extra schematic pins are reported
+ * as `unused`, not as errors: firmware may legitimately leave pins unclaimed.
+ */
+export function checkFirmwarePins(
+  manifest: FirmwareManifest,
+  pins: readonly FirmwarePinSource[],
+): {
+  errors: FirmwareCheckError[]
+  evidence: FirmwareCheckEvidence[]
+  pinCheck?: FirmwarePinCheck
+} {
+  const declared = manifest.pins ?? []
+  if (declared.length === 0) return { errors: [], evidence: [] }
+  const errors: FirmwareCheckError[] = []
+  const evidence: FirmwareCheckEvidence[] = []
+  const mcuRef = manifest.mcuRef?.trim() ?? ''
+  if (mcuRef === '') {
+    errors.push({
+      code: 'FIRMWARE_MCU_MISSING',
+      message: 'manifest 声明了 pins[]，但缺少 mcuRef（MCU 参考位号）。',
+    })
+    return { errors, evidence }
+  }
+  const mcuPins = pins.filter((pin) => pin.ref === mcuRef)
+  if (mcuPins.length === 0) {
+    errors.push({
+      code: 'FIRMWARE_MCU_MISSING',
+      message: `原理图中找不到元件 ${mcuRef} 的引脚。`,
+    })
+    return { errors, evidence }
+  }
+  const byPin = new Map(mcuPins.map((pin) => [pin.pin, pin]))
+  let matched = 0
+  let mismatched = 0
+  let missing = 0
+  for (const entry of declared) {
+    const found = byPin.get(entry.pin)
+    if (found === undefined) {
+      missing += 1
+      errors.push({
+        code: 'FIRMWARE_PIN_MISSING',
+        message: `${mcuRef}.${entry.pin} 不在原理图中。`,
+      })
+      continue
+    }
+    const actual = found.netName.trim()
+    if (actual !== entry.net) {
+      mismatched += 1
+      errors.push({
+        code: 'FIRMWARE_PIN_NET_MISMATCH',
+        message: `${mcuRef}.${entry.pin} 期望网络 ${entry.net}，原理图为 ${
+          actual === '' ? '(未连接)' : actual
+        }。`,
+      })
+      continue
+    }
+    matched += 1
+  }
+  const declaredNames = new Set(declared.map((entry) => entry.pin))
+  const unused = mcuPins.filter((pin) => !declaredNames.has(pin.pin)).length
+  const pinCheck: FirmwarePinCheck = {
+    mcuRef,
+    declared: declared.length,
+    matched,
+    mismatched,
+    missing,
+    unused,
+  }
+  evidence.push({
+    kind: 'pin',
+    detail: `${mcuRef}: ${matched}/${declared.length} 引脚匹配；${mismatched} 网络不一致，${missing} 缺失，${unused} 个原理图引脚未声明。`,
+  })
+  return { errors, evidence, pinCheck }
+}
+
+/** Merge a schematic pin check into an existing firmware report. */
+export function applyFirmwarePinCheck(
+  report: FirmwareCheckReport,
+  pins: readonly FirmwarePinSource[],
+): FirmwareCheckReport {
+  if (report.manifest === undefined) return report
+  const result = checkFirmwarePins(report.manifest, pins)
+  if (result.errors.length === 0 && result.evidence.length === 0) return report
+  const errors = [...report.errors, ...result.errors]
+  return {
+    ...report,
+    passed: errors.length === 0,
+    errors,
+    evidence: [...report.evidence, ...result.evidence],
+    ...(result.pinCheck === undefined ? {} : { pinCheck: result.pinCheck }),
+  }
 }
 
 /** Read back a persisted check report, ignoring malformed contract values. */
@@ -154,6 +354,17 @@ export function readFirmwareCheck(value: unknown): FirmwareCheckReport | undefin
       typeof target === 'string' &&
       typeof entry === 'string'
     ) {
+      const ignored: FirmwareCheckError[] = []
+      const mcuRef =
+        typeof value.manifest.mcuRef === 'string' &&
+        value.manifest.mcuRef.trim() !== ''
+          ? value.manifest.mcuRef.trim()
+          : undefined
+      const pins = readPins(
+        value.manifest.pins,
+        'firmwareCheck.manifest',
+        ignored,
+      )
       manifest = {
         language,
         target,
@@ -163,6 +374,29 @@ export function readFirmwareCheck(value: unknown): FirmwareCheckReport | undefin
               (item): item is string => typeof item === 'string',
             )
           : [],
+        ...(mcuRef === undefined ? {} : { mcuRef }),
+        ...(pins === undefined ? {} : { pins }),
+      }
+    }
+  }
+  let pinCheck: FirmwarePinCheck | undefined
+  if (isRecord(value.pinCheck)) {
+    const record = value.pinCheck
+    if (
+      typeof record.mcuRef === 'string' &&
+      typeof record.declared === 'number' &&
+      typeof record.matched === 'number' &&
+      typeof record.mismatched === 'number' &&
+      typeof record.missing === 'number' &&
+      typeof record.unused === 'number'
+    ) {
+      pinCheck = {
+        mcuRef: record.mcuRef,
+        declared: record.declared,
+        matched: record.matched,
+        mismatched: record.mismatched,
+        missing: record.missing,
+        unused: record.unused,
       }
     }
   }
@@ -172,6 +406,7 @@ export function readFirmwareCheck(value: unknown): FirmwareCheckReport | undefin
     errors,
     evidence,
     ...(manifest === undefined ? {} : { manifest }),
+    ...(pinCheck === undefined ? {} : { pinCheck }),
     checkedAt: value.checkedAt,
   }
 }
