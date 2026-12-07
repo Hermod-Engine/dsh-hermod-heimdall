@@ -315,6 +315,7 @@ const FIELD_ARTIFACT_HINTS: Record<string, WorkspaceArtifactKind> = {
   parts: 'step',
   enclosure: 'step',
   mounting: 'step',
+  mechanicalTolerance: 'step',
 }
 
 const CHECK_ARTIFACT_HINTS: Record<string, WorkspaceArtifactKind> = {
@@ -323,6 +324,7 @@ const CHECK_ARTIFACT_HINTS: Record<string, WorkspaceArtifactKind> = {
   geometry: 'step',
   fea: 'step',
   thermal: 'step',
+  tolerance: 'step',
 }
 
 function artifactForField(field: string): WorkspaceArtifactKind | undefined {
@@ -849,6 +851,22 @@ export function buildWorkspaceProjection(
         if (artifact !== undefined) {
           addGateCheck(
             artifact,
+            report.stage,
+            check.check,
+            check.tool,
+            check.passed,
+            report.at,
+          )
+        }
+      }
+      if (check.check === 'dc') {
+        // DC budgets are a power-tree property, not an artifact: show the
+        // evidence on the power domain (fallback: the product root).
+        const targetId = domainIdByTitle.get('供电与能源') ?? PRODUCT_NODE_ID
+        const target = nodes.find((node) => node.id === targetId)
+        if (target !== undefined) {
+          addGateCheck(
+            target,
             report.stage,
             check.check,
             check.tool,

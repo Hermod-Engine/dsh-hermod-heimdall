@@ -280,6 +280,71 @@ describe('runAdvanceStage executor evidence', () => {
     expect(deps.store.get(first.canvas!.id).riskHotspots).toHaveLength(1)
   })
 
+  it('blocks when a requiredWhenPresent check fails with its input supplied', async () => {
+    const rule: StageEvidenceRule = {
+      executor: 'magni',
+      check: 'tolerance',
+      inputField: 'mechanicalTolerance',
+      required: false,
+      requiredWhenPresent: true,
+      level: 'Critical',
+    }
+    const calls: unknown[] = []
+    const runEvidence: RunEvidence = async (_rule, request) => {
+      calls.push(request.input)
+      return checkResult({
+        executor: 'magni',
+        check: 'tolerance',
+        tool: 'magni_tolerance_check',
+        passed: false,
+        errors: [
+          {
+            code: 'TOLERANCE_STACK_EXCEEDS_REQUIREMENT',
+            message: 'stack exceeds requirement',
+          },
+        ],
+      })
+    }
+    const deps = makeDeps(
+      makeConfig({
+        stageRequirements: { mechanical: [] },
+        stageEvidence: { mechanical: [rule] },
+      }),
+      runEvidence,
+    )
+    const failed = await runAdvanceStage(
+      {
+        stage: 'mechanical',
+        contract: {
+          mechanicalTolerance: {
+            dimensions: [{ id: 'pcb', nominal: 1.6, tolPlus: 0.3, tolMinus: 0.3 }],
+            requirement: { min: 1.4, max: 1.8 },
+          },
+        },
+      },
+      deps,
+    )
+    expect(calls[0]).toMatchObject({ dimensions: [expect.objectContaining({ id: 'pcb' })] })
+    expect(failed.passed).toBe(false)
+    expect(failed.blocking.kind).toBe('executor_failed')
+    const canvas = deps.store.get(failed.canvas!.id)
+    expect(canvas.riskHotspots[0]).toMatchObject({
+      level: 'Critical',
+      target: { kind: 'contract-field', path: 'mechanicalTolerance' },
+    })
+
+    const fresh = makeDeps(
+      makeConfig({
+        stageRequirements: { mechanical: [] },
+        stageEvidence: { mechanical: [rule] },
+      }),
+      runEvidence,
+    )
+    const skipped = await runAdvanceStage({ stage: 'mechanical', contract: {} }, fresh)
+    expect(skipped.passed).toBe(true)
+    expect(calls).toHaveLength(1)
+  })
+
   it('treats an optional failure as a Warning hotspot without blocking', async () => {
     const optional: StageEvidenceRule = { ...ERC_RULE, required: false, level: 'Warning' }
     const runEvidence: RunEvidence = async () =>

@@ -60,6 +60,40 @@ describe('workspace projection', () => {
     expect(byTitle('供电与能源')?.stages).toBeUndefined()
   })
 
+  it('attaches cross-domain DC evidence to the power domain', () => {
+    const { store, snapshot } = proposalCanvas()
+    store.recordGateReport(snapshot.id, {
+      stage: 'cross_domain',
+      at: '2026-12-03T00:00:09.000Z',
+      passed: false,
+      blockingKind: 'executor_failed',
+      blockingReason: 'dc failed',
+      checks: [
+        {
+          executor: 'thor',
+          check: 'dc',
+          tool: 'thor_dc_analysis',
+          passed: false,
+          library_version: 'hermod-thor-dc@0.1.0',
+          errors: [{ code: 'RAIL_OVERCURRENT', message: 'over budget' }],
+          evidence: [],
+          details: {},
+        },
+      ],
+      evidence: [],
+    })
+    const projection = buildWorkspaceProjection(store.get(snapshot.id))
+    const power = projection.nodes.find((node) => node.title === '供电与能源')
+    expect(power?.refs.gateChecks).toContainEqual(
+      expect.objectContaining({
+        stage: 'cross_domain',
+        check: 'dc',
+        tool: 'thor_dc_analysis',
+        passed: false,
+      }),
+    )
+  })
+
   it('exposes drawing sources and generated records on artifacts', () => {
     const { store, snapshot } = proposalCanvas()
     store.setContract(snapshot.id, {

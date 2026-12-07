@@ -327,7 +327,7 @@ export async function runAdvanceStage(
       typeof enclosure === 'object' && enclosure !== null && !Array.isArray(enclosure)
         ? { enclosure }
         : {}
-    const pairs: { rule: StageEvidenceRule; check: ExecutorCheckResult }[] = []
+    const pairs: { rule: StageEvidenceRule; check: ExecutorCheckResult; present: boolean }[] = []
 
     for (const rule of evidenceRules) {
       const rawPath =
@@ -376,7 +376,7 @@ export async function runAdvanceStage(
         }
       }
       checks.push(check)
-      pairs.push({ rule, check })
+      pairs.push({ rule, check, present: hasPath || hasInput || hasParts })
       evidence.push({
         kind: `executor:${rule.check}`,
         detail: `${check.tool} ${check.passed ? 'passed' : 'failed'}${
@@ -390,7 +390,12 @@ export async function runAdvanceStage(
     const hotspotPath = (rule: StageEvidenceRule): string =>
       rule.pathField ?? rule.inputField ?? `${input.stage}.${rule.check}`
 
-    const blocking = pairs.filter((pair) => pair.rule.required && !pair.check.passed)
+    const blocking = pairs.filter(
+      (pair) =>
+        (pair.rule.required ||
+          (pair.rule.requiredWhenPresent === true && pair.present)) &&
+        !pair.check.passed,
+    )
     if (blocking.length > 0) {
       for (const { rule, check } of blocking) {
         deps.store.markHotspot(canvas.id, {

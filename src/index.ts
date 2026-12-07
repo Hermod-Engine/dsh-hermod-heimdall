@@ -346,10 +346,16 @@ export function apply(ctx: Context, config: Config): void {
         ) {
           throw new Error('hermodElectrical service is not mounted (Thor missing).')
         }
-        raw =
-          rule.check === 'erc'
-            ? await service.runErc({ projectPath: request.path }, effectiveSignal)
-            : await service.runDrc({ projectPath: request.path }, effectiveSignal)
+        if (rule.check === 'erc') {
+          raw = await service.runErc({ projectPath: request.path }, effectiveSignal)
+        } else if (rule.check === 'drc') {
+          raw = await service.runDrc({ projectPath: request.path }, effectiveSignal)
+        } else {
+          if (typeof service.dcAnalysis !== 'function') {
+            throw new Error('hermodElectrical service does not expose dcAnalysis.')
+          }
+          raw = await service.dcAnalysis(request.input ?? {}, effectiveSignal)
+        }
       } else {
         const service = ctx.get(MECHANICAL_SERVICE) as Partial<MechanicalServiceLike> | undefined
         if (
@@ -371,6 +377,11 @@ export function apply(ctx: Context, config: Config): void {
             },
             effectiveSignal,
           )
+        } else if (rule.check === 'tolerance') {
+          if (typeof service.toleranceCheck !== 'function') {
+            throw new Error('hermodMechanical service does not expose toleranceCheck.')
+          }
+          raw = await service.toleranceCheck(request.input ?? {}, effectiveSignal)
         } else if (rule.check === 'fea') {
           raw = await service.feaCheck(request.input ?? {}, effectiveSignal)
         } else {

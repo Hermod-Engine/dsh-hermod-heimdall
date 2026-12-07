@@ -13,7 +13,15 @@ export const MECHANICAL_SERVICE = 'hermodMechanical'
 export const EVIDENCE_EXECUTORS = ['thor', 'magni'] as const
 export type EvidenceExecutor = (typeof EVIDENCE_EXECUTORS)[number]
 
-export const EVIDENCE_CHECKS = ['erc', 'drc', 'geometry', 'fea', 'thermal'] as const
+export const EVIDENCE_CHECKS = [
+  'erc',
+  'drc',
+  'geometry',
+  'fea',
+  'thermal',
+  'tolerance',
+  'dc',
+] as const
 export type EvidenceCheckKind = (typeof EVIDENCE_CHECKS)[number]
 
 export const EVIDENCE_LEVELS = ['Critical', 'Warning'] as const
@@ -28,6 +36,8 @@ export interface StageEvidenceRule {
   inputField?: string
   /** A required failure blocks the stage; optional failures are advisory. */
   required: boolean
+  /** Treat the check as required when its path/input is present (absent = skip). */
+  requiredWhenPresent?: boolean
   /** Hotspot level created when the check fails. */
   level: EvidenceLevel
 }
@@ -162,6 +172,11 @@ export interface ElectricalServiceLike {
     request: { projectPath: string; outputDir?: string; layers?: string },
     signal: AbortSignal,
   ): Promise<unknown>
+  /** Optional: closed-form lumped DC rail analysis. */
+  dcAnalysis?(
+    request: unknown,
+    signal: AbortSignal,
+  ): Promise<unknown>
   /** Optional: run the deterministic DFM preflight (panelization, impedance). */
   checkDfm?(
     request: { projectPath: string; panel?: unknown; impedance?: unknown },
@@ -176,6 +191,8 @@ export interface MechanicalServiceLike {
   ): Promise<unknown>
   feaCheck(input: unknown, signal: AbortSignal): Promise<unknown>
   thermalCheck(input: unknown, signal: AbortSignal): Promise<unknown>
+  /** Optional: closed-form worst-case/RSS tolerance stack-up. */
+  toleranceCheck?(input: unknown, signal: AbortSignal): Promise<unknown>
   /** Optional: tessellate one STEP shape or an assembly for the canvas viewer. */
   exportMesh?(
     request: {

@@ -39,8 +39,26 @@ export const DEFAULT_STAGE_EVIDENCE: Record<string, StageEvidenceRule[]> = {
       required: true,
       level: 'Critical',
     },
+    {
+      // Contract-driven stack-up: blocks mechanical sign-off when supplied.
+      executor: 'magni',
+      check: 'tolerance',
+      inputField: 'mechanicalTolerance',
+      required: false,
+      requiredWhenPresent: true,
+      level: 'Critical',
+    },
   ],
   cross_domain: [
+    {
+      // Contract-driven DC budget: blocks cross-domain sign-off when supplied.
+      executor: 'thor',
+      check: 'dc',
+      inputField: 'powerDc',
+      required: false,
+      requiredWhenPresent: true,
+      level: 'Critical',
+    },
     {
       executor: 'magni',
       check: 'fea',
@@ -98,6 +116,7 @@ const StageEvidenceRuleSchema = Schema.object({
   pathField: Schema.string(),
   inputField: Schema.string(),
   required: Schema.boolean().default(true),
+  requiredWhenPresent: Schema.boolean().default(false),
   level: Schema.union(EVIDENCE_LEVELS).default('Critical'),
 })
 
