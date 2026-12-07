@@ -157,6 +157,11 @@ export interface ElectricalServiceLike {
     request: { projectPath: string; outputPath?: string },
     signal: AbortSignal,
   ): Promise<unknown>
+  /** Optional: export Gerber/drill/position files for the manufacturing package. */
+  exportManufacturing?(
+    request: { projectPath: string; outputDir?: string; layers?: string },
+    signal: AbortSignal,
+  ): Promise<unknown>
 }
 
 export interface MechanicalServiceLike {

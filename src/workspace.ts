@@ -35,6 +35,7 @@ import {
 import type { StageEvidenceRule } from './executors.js'
 import { resolveDrawingSource } from './drawings.js'
 import { readFirmwareCheck, type FirmwareCheckReport } from './firmware.js'
+import { readManufacturing, type ManufacturingRecord } from './manufacturing.js'
 
 export type WorkspaceNodeKind = 'product' | 'domain' | 'card' | 'artifact'
 export type WorkspaceLayer = 0 | 1 | 2 | 3
@@ -45,6 +46,7 @@ export type WorkspaceArtifactKind =
   | 'mechanical-drawing'
   | 'bom'
   | 'firmware'
+  | 'manufacturing'
 
 export const WORKSPACE_ARTIFACTS: readonly WorkspaceArtifactKind[] = [
   'schematic',
@@ -53,6 +55,7 @@ export const WORKSPACE_ARTIFACTS: readonly WorkspaceArtifactKind[] = [
   'mechanical-drawing',
   'bom',
   'firmware',
+  'manufacturing',
 ]
 
 export const WORKSPACE_ARTIFACT_LABELS: Record<WorkspaceArtifactKind, string> = {
@@ -62,6 +65,7 @@ export const WORKSPACE_ARTIFACT_LABELS: Record<WorkspaceArtifactKind, string> = 
   'mechanical-drawing': '机械图纸',
   bom: 'BOM',
   firmware: '固件',
+  manufacturing: '制造包',
 }
 
 export interface WorkspaceGateCheckRef {
@@ -109,6 +113,8 @@ export interface WorkspaceNode {
   drawing?: WorkspaceDrawingRecord
   /** Persisted firmware check report for the firmware artifact. */
   firmwareCheck?: FirmwareCheckReport
+  /** Persisted manufacturing package index for the manufacturing artifact. */
+  manufacturing?: ManufacturingRecord
   orphaned?: boolean
   derived?: boolean
   ports: DesignCardPort[]
@@ -149,6 +155,7 @@ export type WorkspaceActionCommand =
   | { type: 'select-card'; cardId: string; tab?: string }
   | { type: 'run-gate'; stage: DesignStage }
   | { type: 'generate-drawing'; artifact: WorkspaceArtifactKind }
+  | { type: 'generate-manufacturing' }
   | { type: 'check-firmware' }
   | { type: 'open-debug'; caseId: string }
   | { type: 'review-bom'; mpn?: string }
@@ -367,6 +374,8 @@ function artifactSource(
       return stringAt(snapshot.contract, ['schematicPath'])
     case 'firmware':
       return stringAt(snapshot.contract, ['firmwarePath'])
+    case 'manufacturing':
+      return stringAt(snapshot.contract, ['boardPath'])
   }
 }
 
@@ -381,6 +390,17 @@ function artifactStatus(
   kind: WorkspaceArtifactKind,
   aggregate: BomAggregate,
 ): Pick<WorkspaceNode, 'status' | 'generatedAt' | 'evidenceAt'> {
+  if (kind === 'manufacturing') {
+    const record = readManufacturing(snapshot.contract)
+    if (record === undefined || artifactSource(snapshot, kind) === undefined) {
+      return { status: 'planned' }
+    }
+    return {
+      status: record.check?.passed === false ? 'failed' : 'ready',
+      generatedAt: record.generatedAt,
+      ...(record.check === undefined ? {} : { evidenceAt: record.check.checkedAt }),
+    }
+  }
   const record = drawingRecord(snapshot, kind)
   if (kind === 'firmware') {
     const check = isRecord(snapshot.contract.firmwareCheck)
@@ -713,20 +733,27 @@ export function buildWorkspaceProjection(
             const path = artifactSource(snapshot, 'firmware')
             return path === undefined ? undefined : { field: 'firmwarePath', path }
           })()
-        : (() => {
-            const resolution = resolveDrawingSource(snapshot.contract, kind)
-            return resolution.ok
-              ? {
-                  field: resolution.source.field,
-                  path:
-                    resolution.source.projectPath ??
-                    resolution.source.stepPath ??
-                    `parts:${resolution.source.parts?.length ?? 0}`,
-                }
-              : undefined
-          })()
+        : kind === 'manufacturing'
+          ? (() => {
+              const path = artifactSource(snapshot, 'manufacturing')
+              return path === undefined ? undefined : { field: 'boardPath', path }
+            })()
+          : (() => {
+              const resolution = resolveDrawingSource(snapshot.contract, kind)
+              return resolution.ok
+                ? {
+                    field: resolution.source.field,
+                    path:
+                      resolution.source.projectPath ??
+                      resolution.source.stepPath ??
+                      `parts:${resolution.source.parts?.length ?? 0}`,
+                  }
+                : undefined
+            })()
     const firmwareCheck =
       kind === 'firmware' ? readFirmwareCheck(snapshot.contract.firmwareCheck) : undefined
+    const manufacturing =
+      kind === 'manufacturing' ? readManufacturing(snapshot.contract) : undefined
     const node: WorkspaceNode = {
       id: artifactNodeId(kind),
       kind: 'artifact',
@@ -745,6 +772,7 @@ export function buildWorkspaceProjection(
       ...(source === undefined ? {} : { source }),
       ...(drawing === undefined ? {} : { drawing }),
       ...(firmwareCheck === undefined ? {} : { firmwareCheck }),
+      ...(manufacturing === undefined ? {} : { manufacturing }),
       ports: [],
       badges: emptyBadges(),
       refs: emptyRefs(),
@@ -904,6 +932,8 @@ export function buildWorkspaceProjection(
         return tree.cards.filter((card) => card.selectionType !== undefined)
       case 'firmware':
         return tree.cards.filter((card) => card.kind === 'code' || card.kind === 'test')
+      case 'manufacturing':
+        return tree.cards.filter((card) => cardStageSet(card).has('electrical'))
     }
   }
   for (const kind of WORKSPACE_ARTIFACTS) {
@@ -998,6 +1028,28 @@ export function buildWorkspaceProjection(
     if (node === undefined) continue
     if (node.status === 'ready') continue
     const source = artifactSource(snapshot, kind)
+    if (kind === 'manufacturing') {
+      nextActions.push(
+        action(
+          snapshot,
+          'manufacturing:generate',
+          node.status === 'failed' ? 'critical' : source === undefined ? 'normal' : 'high',
+          'drawing',
+          '生成制造包',
+          source === undefined
+            ? '缺少 boardPath；先设置 KiCad PCB。'
+            : node.status === 'failed'
+              ? '制造包就绪检查未通过，请检查文件后重试。'
+              : 'PCB 已就绪，可导出 Gerber、钻孔与贴片坐标。',
+          node.id,
+          source === undefined
+            ? { type: 'fill-contract', stage: snapshot.stage, field: 'boardPath' }
+            : { type: 'generate-manufacturing' },
+          'mechanical',
+        ),
+      )
+      continue
+    }
     if (kind === 'firmware') {
       nextActions.push(
         action(
@@ -1122,5 +1174,7 @@ function artifactSourceField(kind: WorkspaceArtifactKind): string {
       return 'stepPath'
     case 'firmware':
       return 'firmwarePath'
+    case 'manufacturing':
+      return 'boardPath'
   }
 }

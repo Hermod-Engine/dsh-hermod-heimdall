@@ -1,4 +1,4 @@
-import { mkdtempSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
@@ -823,6 +823,114 @@ describe('selection candidates and binding', () => {
     const cardOf = (snapshot: typeof bound) =>
       snapshot.tree!.cards.find((entry) => entry.id === mcu.id)?.selection?.offers
     expect(cardOf(after)).toEqual(cardOf(bound))
+  })
+
+  it('generates a manufacturing package and re-checks readiness on disk', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'hermod-mfg-'))
+    const boardPath = join(dir, 'board.kicad_pcb')
+    writeFileSync(boardPath, '(kicad_pcb)')
+    const gerberDir = join(dir, 'gerber')
+    const drillDir = join(dir, 'drill')
+    mkdirSync(gerberDir)
+    mkdirSync(drillDir)
+    const gerber = join(gerberDir, 'board-F_Cu.gtl')
+    const edge = join(gerberDir, 'board-Edge_Cuts.gm1')
+    const drill = join(drillDir, 'board.drl')
+    const position = join(dir, 'position.csv')
+    writeFileSync(gerber, 'G04*')
+    writeFileSync(edge, 'G04*')
+    writeFileSync(drill, 'M48')
+    writeFileSync(position, 'Ref,Side\nR1,top\n')
+
+    const store = makeStore()
+    const service = new HermodCanvasService(store, {
+      runManufacturing: async () => ({
+        schema_version: 'thor.evidence.v1',
+        passed: true,
+        tool: 'thor_export_manufacturing',
+        library_version: 'hermod-thor-export-manufacturing@0.1.0',
+        errors: [],
+        evidence: [{ kind: 'gerber', detail: '2 files' }],
+        details: {
+          gerber: {
+            directory: gerberDir,
+            files: [
+              { name: 'board-F_Cu.gtl', path: gerber, bytes: 4 },
+              { name: 'board-Edge_Cuts.gm1', path: edge, bytes: 4 },
+            ],
+            fileCount: 2,
+            bytes: 8,
+            edgeCuts: true,
+          },
+          drill: {
+            directory: drillDir,
+            files: [{ name: 'board.drl', path: drill, bytes: 3 }],
+            fileCount: 1,
+            bytes: 3,
+          },
+          position: {
+            path: position,
+            bytes: 17,
+            rowCount: 1,
+            sideCounts: { top: 1, bottom: 0 },
+          },
+        },
+      }),
+    })
+    const canvas = store.open({ stage: 'mechanical' })
+    const withBoard = store.revise(canvas.id, { boardPath })
+    const generated = await service.generateManufacturing(canvas.id)
+    expect(generated.check.passed).toBe(true)
+    expect(generated.check.totals).toMatchObject({ gerber: 2, drill: 1, positionRows: 1 })
+    expect(generated.record.boardPath).toBe(boardPath)
+    expect(generated.snapshot.revision).toBe(withBoard.snapshot.revision + 1)
+    expect(generated.snapshot.state).toBe('Draft')
+    expect(generated.snapshot.contract.manufacturing).toMatchObject({
+      boardPath,
+      totalBytes: 28,
+    })
+
+    rmSync(gerber)
+    const dispatched = await dispatchCanvas(service, 'manufacturing.check', {
+      canvasId: canvas.id,
+    })
+    expect(dispatched.ok).toBe(true)
+    if (dispatched.ok) {
+      const value = dispatched.value as { check: { passed: boolean; errors: { code: string }[] } }
+      expect(value.check.passed).toBe(false)
+      expect(value.check.errors.map((entry) => entry.code)).toContain(
+        'MANUFACTURING_FILE_MISSING',
+      )
+    }
+    const afterCheck = store.get(canvas.id)
+    expect(afterCheck.revision).toBe(generated.snapshot.revision + 1)
+  })
+
+  it('rejects manufacturing generation without a board or a passing exporter', async () => {
+    const store = makeStore()
+    const noSource = new HermodCanvasService(store)
+    const canvas = store.open({ stage: 'mechanical' })
+    await expect(noSource.generateManufacturing(canvas.id)).rejects.toMatchObject({
+      code: 'CANVAS_MANUFACTURING_SOURCE_MISSING',
+    })
+
+    const failing = new HermodCanvasService(store, {
+      runManufacturing: async () => ({
+        passed: false,
+        tool: 'thor_export_manufacturing',
+        library_version: 'test',
+        errors: [{ code: 'KICAD_MISSING', message: 'no kicad' }],
+        evidence: [],
+        details: {},
+      }),
+    })
+    const withBoard = store.revise(canvas.id, { boardPath: '/tmp/board.kicad_pcb' })
+    const failure = await failing
+      .generateManufacturing(canvas.id)
+      .catch((error: unknown) => error)
+    expect(failure).toMatchObject({ code: 'CANVAS_MANUFACTURING_FAILED' })
+    expect((failure as Error).message).toContain('KICAD_MISSING')
+    expect(store.get(canvas.id).revision).toBe(withBoard.snapshot.revision)
   })
 
   it('promotes an alternate only after re-checking candidate constraints', async () => {

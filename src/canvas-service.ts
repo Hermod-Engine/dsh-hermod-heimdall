@@ -7,7 +7,7 @@
  * same state machine and revision guarantees.
  */
 
-import { readFileSync } from 'node:fs'
+import { readFileSync, statSync } from 'node:fs'
 import {
   CanvasError,
   CanvasStore,
@@ -47,6 +47,16 @@ import {
   type DrawingSource,
 } from './drawings.js'
 import type { HermodCanvasEvent, CanvasEventAction } from './events.js'
+import {
+  MANUFACTURING_LIBRARY_VERSION,
+  checkManufacturing,
+  manufacturingContractPatch,
+  manufacturingRecord,
+  normalizeManufacturingResult,
+  readManufacturing,
+  type ManufacturingCheckReport,
+  type ManufacturingRecord,
+} from './manufacturing.js'
 import {
   DEFAULT_MODULE_IMPACT_RULES,
   moduleImpactPreview,
@@ -350,6 +360,26 @@ export interface CanvasDrawingPreview {
   path: string
   svg: string
   bytes: number
+}
+
+/** Manufacturing-export callback wired by Heimdall's plugin entry to Thor. */
+export type CanvasManufacturingRunner = (input: {
+  projectPath: string
+  signal?: AbortSignal
+}) => Promise<unknown>
+
+/** Result of generating a manufacturing package and writing it to the contract. */
+export interface CanvasManufacturingOutcome {
+  record: ManufacturingRecord
+  check: ManufacturingCheckReport
+  snapshot: CanvasSnapshot
+}
+
+/** Result of re-running the manufacturing readiness check. */
+export interface CanvasManufacturingCheckOutcome {
+  record: ManufacturingRecord
+  check: ManufacturingCheckReport
+  snapshot: CanvasSnapshot
 }
 
 /** One candidate component card returned by Mimir. */
@@ -833,6 +863,17 @@ export interface CanvasService {
     expectedRevision?: number,
     signal?: AbortSignal,
   ): Promise<CanvasDrawingOutcome>
+  /** Export Gerber/drill/position files, persist the package index, and check readiness. */
+  generateManufacturing(
+    canvasId: string,
+    expectedRevision?: number,
+    signal?: AbortSignal,
+  ): Promise<CanvasManufacturingOutcome>
+  /** Re-check the recorded manufacturing package against the files on disk. */
+  checkManufacturing(
+    canvasId: string,
+    expectedRevision?: number,
+  ): Promise<CanvasManufacturingCheckOutcome>
   /** Run the deterministic firmware manifest and optional pin check, then persist the report. */
   firmwareCheck(
     canvasId: string,
@@ -973,6 +1014,8 @@ export interface CanvasServiceOptions {
   runCandidates?: CanvasCandidateRunner
   /** Supplier quote runner; absent when Mimir is not mounted. */
   runQuotes?: CanvasQuoteRunner
+  /** Manufacturing exporter; absent when Thor does not expose exportManufacturing. */
+  runManufacturing?: CanvasManufacturingRunner
   /** Stage requirements used by the workspace next-action projection. */
   stageRequirements?: Record<string, string[]>
   /** Stage evidence rules used to derive field stages in the workspace. */
@@ -991,6 +1034,7 @@ export class HermodCanvasService implements CanvasService {
   readonly #runDrawing: CanvasDrawingRunner | undefined
   readonly #runCandidates: CanvasCandidateRunner | undefined
   readonly #runQuotes: CanvasQuoteRunner | undefined
+  readonly #runManufacturing: CanvasManufacturingRunner | undefined
   readonly #stageRequirements: Record<string, string[]> | undefined
   readonly #stageEvidence: Record<string, StageEvidenceRule[]> | undefined
   readonly #diagnostics: (() => Record<string, JsonValue>) | undefined
@@ -1005,6 +1049,7 @@ export class HermodCanvasService implements CanvasService {
     this.#runDrawing = options.runDrawing
     this.#runCandidates = options.runCandidates
     this.#runQuotes = options.runQuotes
+    this.#runManufacturing = options.runManufacturing
     this.#stageRequirements = options.stageRequirements
     this.#stageEvidence = options.stageEvidence
     this.#diagnostics = options.diagnostics
@@ -1446,6 +1491,137 @@ export class HermodCanvasService implements CanvasService {
       at: record.at,
       canvas: result.snapshot,
     }
+  }
+
+  /** Re-check the recorded manufacturing package against the files on disk. */
+  async checkManufacturing(
+    canvasId: string,
+    expectedRevision?: number,
+  ): Promise<CanvasManufacturingCheckOutcome> {
+    const canvas = this.#store.get(canvasId)
+    const record = readManufacturing(canvas.contract)
+    if (record === undefined) {
+      throw new CanvasError(
+        'CANVAS_MANUFACTURING_MISSING',
+        `Canvas ${canvasId} has no manufacturing package; run manufacturing.generate first.`,
+      )
+    }
+    const check = this.#manufacturingCheck(record, canvas)
+    const next: ManufacturingRecord = { ...record, check }
+    const result = this.#store.revise(
+      canvasId,
+      manufacturingContractPatch(next),
+      expectedRevision,
+    )
+    this.#emit(
+      'revised',
+      `Manufacturing readiness ${check.passed ? 'passed' : 'failed'} (${check.totals.gerber} Gerber, ${check.totals.drill} drill, ${check.totals.positionRows} positions).`,
+      result.snapshot,
+    )
+    return { record: next, check, snapshot: result.snapshot }
+  }
+
+  async generateManufacturing(
+    canvasId: string,
+    expectedRevision?: number,
+    signal?: AbortSignal,
+  ): Promise<CanvasManufacturingOutcome> {
+    const canvas = this.#store.get(canvasId)
+    const boardPath =
+      typeof canvas.contract.boardPath === 'string' ? canvas.contract.boardPath.trim() : ''
+    if (boardPath === '') {
+      throw new CanvasError(
+        'CANVAS_MANUFACTURING_SOURCE_MISSING',
+        'Contract field "boardPath" is empty; set the KiCad PCB board before generating the manufacturing package.',
+      )
+    }
+    if (this.#runManufacturing === undefined) {
+      throw new CanvasError(
+        'CANVAS_MANUFACTURING_UNAVAILABLE',
+        'No manufacturing exporter is wired; install Thor.',
+      )
+    }
+
+    let raw: unknown
+    try {
+      raw = await this.#runManufacturing({
+        projectPath: boardPath,
+        ...(signal === undefined ? {} : { signal }),
+      })
+    } catch (error) {
+      if (signal?.aborted === true) signal.throwIfAborted()
+      throw new CanvasError(
+        'CANVAS_MANUFACTURING_FAILED',
+        error instanceof Error ? error.message : String(error),
+      )
+    }
+
+    let execution: ReturnType<typeof normalizeManufacturingResult>
+    try {
+      execution = normalizeManufacturingResult(raw)
+    } catch (error) {
+      throw new CanvasError(
+        'CANVAS_MANUFACTURING_FAILED',
+        error instanceof Error ? error.message : String(error),
+      )
+    }
+    if (!execution.passed) {
+      const codes = execution.errors.map((entry) => entry.code).filter((code) => code !== '')
+      throw new CanvasError(
+        'CANVAS_MANUFACTURING_FAILED',
+        `${execution.tool} failed to export the manufacturing package${codes.length > 0 ? `: ${codes.join(', ')}` : ''}.`,
+      )
+    }
+
+    let record: ManufacturingRecord
+    try {
+      record = manufacturingRecord(execution, boardPath, new Date().toISOString())
+    } catch (error) {
+      throw new CanvasError(
+        'CANVAS_MANUFACTURING_FAILED',
+        error instanceof Error ? error.message : String(error),
+      )
+    }
+    const check = this.#manufacturingCheck(record, canvas)
+    const next: ManufacturingRecord = { ...record, check }
+    const result = this.#store.revise(
+      canvasId,
+      manufacturingContractPatch(next),
+      expectedRevision,
+    )
+    this.#emit(
+      'revised',
+      `Generated manufacturing package with ${execution.tool} (${check.totals.gerber} Gerber, ${check.totals.drill} drill, ${check.totals.positionRows} positions).`,
+      result.snapshot,
+    )
+    return { record: next, check, snapshot: result.snapshot }
+  }
+
+  #manufacturingCheck(
+    record: ManufacturingRecord,
+    canvas: CanvasSnapshot,
+  ): ManufacturingCheckReport {
+    const bomErrors =
+      canvas.tree === undefined ? undefined : this.bomCompleteness(canvas.id).errors.length
+    const reports = [...canvas.gateReports].reverse()
+    const drc = reports
+      .flatMap((report) => report.checks)
+      .find((check) => check.check === 'drc')
+    return checkManufacturing(record, {
+      probe: {
+        stat: (path: string) => {
+          try {
+            const stat = statSync(path)
+            return stat.isFile() ? stat.size : undefined
+          } catch {
+            return undefined
+          }
+        },
+      },
+      checkedAt: new Date().toISOString(),
+      ...(bomErrors === undefined ? {} : { bomErrors }),
+      ...(drc === undefined ? {} : { drcPassed: drc.passed }),
+    })
   }
 
   async previewDrawing(
@@ -2472,6 +2648,20 @@ export async function dispatchCanvas(
             ...(typeof input.cardId === 'string' ? { cardId: input.cardId } : {}),
             ...(typeof input.scenario === 'string' ? { scenario: input.scenario } : {}),
           },
+          readOptionalNumber(input, 'expectedRevision'),
+        )
+        return { ok: true, value: outcome as unknown as JsonValue }
+      }
+      case 'manufacturing.generate': {
+        const outcome = await service.generateManufacturing(
+          readString(input, 'canvasId'),
+          readOptionalNumber(input, 'expectedRevision'),
+        )
+        return { ok: true, value: outcome as unknown as JsonValue }
+      }
+      case 'manufacturing.check': {
+        const outcome = await service.checkManufacturing(
+          readString(input, 'canvasId'),
           readOptionalNumber(input, 'expectedRevision'),
         )
         return { ok: true, value: outcome as unknown as JsonValue }

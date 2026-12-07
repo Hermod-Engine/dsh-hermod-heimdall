@@ -123,6 +123,9 @@ export type {
   CanvasDrawingOutcome,
   CanvasDrawingPreview,
   CanvasDrawingRunner,
+  CanvasManufacturingCheckOutcome,
+  CanvasManufacturingOutcome,
+  CanvasManufacturingRunner,
   CanvasGateOutcome,
   CanvasListItem,
   CanvasMeshOutcome,
@@ -236,6 +239,25 @@ export {
   createReviseProposalTool,
 } from './tools.js'
 export type { AdvanceStageToolDeps, HeimdallToolDeps } from './tools.js'
+export {
+  MANUFACTURING_LIBRARY_VERSION,
+  checkManufacturing,
+  manufacturingContractPatch,
+  manufacturingRecord,
+  normalizeManufacturingResult,
+  readManufacturing,
+} from './manufacturing.js'
+export type {
+  ManufacturingCheckOptions,
+  ManufacturingCheckReport,
+  ManufacturingExecution,
+  ManufacturingFile,
+  ManufacturingFiles,
+  ManufacturingIssue,
+  ManufacturingPosition,
+  ManufacturingProbe,
+  ManufacturingRecord,
+} from './manufacturing.js'
 
 export function apply(ctx: Context, config: Config): void {
   const logger = ctx.logger(name)
@@ -479,6 +501,20 @@ export function apply(ctx: Context, config: Config): void {
         throw new Error('hermodKnowledge.quoteComponent is not available (Mimir missing).')
       }
       return await service.quoteComponent(input)
+    },
+    runManufacturing: async (input) => {
+      const service = ctx.get(ELECTRICAL_SERVICE) as
+        | Partial<ElectricalServiceLike>
+        | undefined
+      if (service === undefined || typeof service.exportManufacturing !== 'function') {
+        throw new Error(
+          'hermodElectrical.exportManufacturing is not available (Thor too old or missing).',
+        )
+      }
+      return await service.exportManufacturing(
+        { projectPath: input.projectPath },
+        input.signal ?? noSignal,
+      )
     },
   })
   ctx.provide(CANVAS_SERVICE, canvasService)

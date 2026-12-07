@@ -30,8 +30,8 @@ describe('workspace projection', () => {
     expect(projection.nodes.filter((node) => node.kind === 'product')).toHaveLength(1)
     expect(projection.nodes.filter((node) => node.kind === 'domain')).toHaveLength(5)
     expect(projection.nodes.filter((node) => node.kind === 'card')).toHaveLength(11)
-    expect(projection.nodes.filter((node) => node.kind === 'artifact')).toHaveLength(6)
-    expect(projection.summary).toMatchObject({ domains: 5, cards: 11, artifacts: 6 })
+    expect(projection.nodes.filter((node) => node.kind === 'artifact')).toHaveLength(7)
+    expect(projection.summary).toMatchObject({ domains: 5, cards: 11, artifacts: 7 })
 
     const root = projection.nodes.find((node) => node.kind === 'product')
     expect(root?.layer).toBe(0)
@@ -94,6 +94,62 @@ describe('workspace projection', () => {
     )
     expect(mechanical?.source).toBeUndefined()
     expect(mechanical?.drawing).toBeUndefined()
+  })
+
+  it('projects the manufacturing package and its next action', () => {
+    const { store, snapshot } = proposalCanvas()
+    store.setContract(snapshot.id, { boardPath: '/boards/board.kicad_pcb' })
+    let projection = buildWorkspaceProjection(store.get(snapshot.id))
+    let node = projection.nodes.find((entry) => entry.artifactKind === 'manufacturing')
+    expect(node?.source).toEqual({
+      field: 'boardPath',
+      path: '/boards/board.kicad_pcb',
+    })
+    expect(node?.status).toBe('planned')
+    expect(node?.manufacturing).toBeUndefined()
+
+    store.setContract(snapshot.id, {
+      manufacturing: {
+        generatedAt: '2026-12-08T00:00:00.000Z',
+        boardPath: '/boards/board.kicad_pcb',
+        tool: 'thor_export_manufacturing',
+        libraryVersion: 'hermod-thor-export-manufacturing@0.1.0',
+        totalBytes: 10,
+        files: {
+          gerber: {
+            directory: '/out/gerber',
+            files: [{ name: 'a.gtl', path: '/out/gerber/a.gtl', bytes: 5 }],
+            fileCount: 1,
+            bytes: 5,
+            edgeCuts: true,
+          },
+          drill: {
+            directory: '/out/drill',
+            files: [],
+            fileCount: 0,
+            bytes: 0,
+          },
+          position: {
+            path: '/out/position.csv',
+            bytes: 5,
+            rowCount: 1,
+            sideCounts: { top: 1, bottom: 0 },
+          },
+        },
+        check: {
+          passed: true,
+          checkedAt: '2026-12-08T00:01:00.000Z',
+          libraryVersion: 'hermod-manufacturing@0.1.0',
+          errors: [],
+          warnings: [],
+          totals: { gerber: 1, drill: 0, positionRows: 1, bytes: 10 },
+        },
+      },
+    })
+    projection = buildWorkspaceProjection(store.get(snapshot.id))
+    node = projection.nodes.find((entry) => entry.artifactKind === 'manufacturing')
+    expect(node?.status).toBe('ready')
+    expect(node?.manufacturing?.check?.passed).toBe(true)
   })
 
   it('attaches decisions, hotspots and gate checks to nodes', () => {
