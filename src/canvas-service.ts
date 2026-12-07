@@ -403,6 +403,13 @@ export interface CandidateServiceLike {
     },
     contractBom?: readonly unknown[],
   ): unknown
+  /** Optional supplier quote adapter; simulated until live credentials exist. */
+  quoteComponent?(input: {
+    mpn: string
+    manufacturer: string
+    quantity: number
+    scenario?: string
+  }): unknown
 }
 
 /** Candidate callback wired by Heimdall's plugin entry to Mimir. */
@@ -413,6 +420,31 @@ export type CanvasCandidateRunner = (input: {
   limit?: number
   bom: unknown[]
   signal?: AbortSignal
+}) => Promise<unknown>
+
+/** One per-card quote result returned by the supplier adapter. */
+export interface CanvasQuoteItem {
+  cardId: string
+  mpn: string
+  quantity: number
+  offers: SelectionOffer[]
+}
+
+/** Result of refreshing procurement offers for one or more selections. */
+export interface CanvasQuoteOutcome {
+  snapshot: CanvasSnapshot
+  supplier: string
+  scenario: string
+  retrievedAt: string
+  quotes: CanvasQuoteItem[]
+}
+
+/** Supplier quote callback wired by Heimdall's plugin entry to Mimir. */
+export type CanvasQuoteRunner = (input: {
+  mpn: string
+  manufacturer: string
+  quantity: number
+  scenario?: string
 }) => Promise<unknown>
 
 function isCandidatePort(value: unknown): value is DesignCardPort {
@@ -438,6 +470,32 @@ function isSelectionOffer(value: unknown): value is SelectionOffer {
     (value.url === undefined || typeof value.url === 'string') &&
     (value.retrievedAt === undefined || typeof value.retrievedAt === 'string')
   )
+}
+
+function toQuoteOutcome(raw: unknown): {
+  supplier: string
+  scenario: string
+  retrievedAt: string
+  quotes: SelectionOffer[]
+} {
+  if (
+    !isObject(raw) ||
+    typeof raw.supplier !== 'string' ||
+    typeof raw.scenario !== 'string' ||
+    typeof raw.retrievedAt !== 'string' ||
+    !Array.isArray(raw.quotes)
+  ) {
+    throw new CanvasError(
+      'CANVAS_QUOTES_UNAVAILABLE',
+      'The supplier quote service returned an invalid payload.',
+    )
+  }
+  return {
+    supplier: raw.supplier,
+    scenario: raw.scenario,
+    retrievedAt: raw.retrievedAt,
+    quotes: raw.quotes.filter(isSelectionOffer),
+  }
 }
 
 function isSelectionEvidence(value: unknown): value is SelectionEvidence {
@@ -800,6 +858,12 @@ export interface CanvasService {
       signal?: AbortSignal
     },
   ): Promise<CanvasCandidateOutcome>
+  /** Refresh procurement offers for one card or every bound selection. */
+  refreshQuotes(
+    canvasId: string,
+    input: { cardId?: string; scenario?: string },
+    expectedRevision?: number,
+  ): Promise<CanvasQuoteOutcome>
   /** Bind one primary component to a card; alternates are reset. */
   bindSelection(
     canvasId: string,
@@ -907,6 +971,8 @@ export interface CanvasServiceOptions {
   runDrawing?: CanvasDrawingRunner
   /** Candidate runner; absent when Mimir is not mounted. */
   runCandidates?: CanvasCandidateRunner
+  /** Supplier quote runner; absent when Mimir is not mounted. */
+  runQuotes?: CanvasQuoteRunner
   /** Stage requirements used by the workspace next-action projection. */
   stageRequirements?: Record<string, string[]>
   /** Stage evidence rules used to derive field stages in the workspace. */
@@ -924,6 +990,7 @@ export class HermodCanvasService implements CanvasService {
   readonly #runSchematic: CanvasSchematicRunner | undefined
   readonly #runDrawing: CanvasDrawingRunner | undefined
   readonly #runCandidates: CanvasCandidateRunner | undefined
+  readonly #runQuotes: CanvasQuoteRunner | undefined
   readonly #stageRequirements: Record<string, string[]> | undefined
   readonly #stageEvidence: Record<string, StageEvidenceRule[]> | undefined
   readonly #diagnostics: (() => Record<string, JsonValue>) | undefined
@@ -937,6 +1004,7 @@ export class HermodCanvasService implements CanvasService {
     this.#runSchematic = options.runSchematic
     this.#runDrawing = options.runDrawing
     this.#runCandidates = options.runCandidates
+    this.#runQuotes = options.runQuotes
     this.#stageRequirements = options.stageRequirements
     this.#stageEvidence = options.stageEvidence
     this.#diagnostics = options.diagnostics
@@ -1575,6 +1643,95 @@ export class HermodCanvasService implements CanvasService {
         'CANVAS_SELECTION_UNAVAILABLE',
         error instanceof Error ? error.message : String(error),
       )
+    }
+  }
+
+  async refreshQuotes(
+    canvasId: string,
+    input: { cardId?: string; scenario?: string },
+    expectedRevision?: number,
+  ): Promise<CanvasQuoteOutcome> {
+    if (this.#runQuotes === undefined) {
+      throw new CanvasError(
+        'CANVAS_QUOTES_UNAVAILABLE',
+        'The supplier quote service is not mounted; install Mimir.',
+      )
+    }
+    const canvas = this.#store.get(canvasId)
+    if (canvas.tree === undefined) {
+      throw new CanvasError('CANVAS_TREE_INVALID', `Canvas ${canvasId} has no design tree.`)
+    }
+    const targets =
+      input.cardId === undefined
+        ? canvas.tree.cards.filter((card) => card.selection !== undefined)
+        : canvas.tree.cards.filter((card) => card.id === input.cardId)
+    if (input.cardId !== undefined && targets.length === 0) {
+      throw new CanvasError(
+        'CANVAS_TREE_INVALID',
+        `Canvas ${canvasId} has no card ${input.cardId}.`,
+      )
+    }
+    if (targets.length === 0) {
+      throw new CanvasError(
+        'CANVAS_SELECTION_INVALID',
+        'No bound selections are available to quote.',
+      )
+    }
+
+    const items: CanvasQuoteItem[] = []
+    let supplier = 'SIMULATED'
+    let scenario = input.scenario ?? 'normal'
+    let retrievedAt = new Date().toISOString()
+    for (const card of targets) {
+      const selection = card.selection
+      if (selection === undefined) continue
+      let raw: unknown
+      try {
+        raw = await this.#runQuotes({
+          mpn: selection.mpn,
+          manufacturer: selection.manufacturer,
+          quantity: selection.quantity,
+          ...(input.scenario === undefined ? {} : { scenario: input.scenario }),
+        })
+      } catch (error) {
+        if (error instanceof CanvasError) throw error
+        throw new CanvasError(
+          'CANVAS_QUOTES_UNAVAILABLE',
+          error instanceof Error ? error.message : String(error),
+        )
+      }
+      const quote = toQuoteOutcome(raw)
+      supplier = quote.supplier
+      scenario = quote.scenario
+      retrievedAt = quote.retrievedAt
+      items.push({
+        cardId: card.id,
+        mpn: selection.mpn,
+        quantity: selection.quantity,
+        offers: quote.quotes,
+      })
+    }
+
+    const snapshot = this.#updateTree(
+      canvasId,
+      (tree) => {
+        for (const item of items) {
+          const card = tree.cards.find((entry) => entry.id === item.cardId)
+          if (card?.selection !== undefined) {
+            card.selection.offers = item.offers.map((offer) => ({ ...offer }))
+          }
+        }
+        return tree
+      },
+      `已刷新 ${items.length} 个选型的模拟报价（${scenario}）。`,
+      expectedRevision,
+    )
+    return {
+      snapshot,
+      supplier,
+      scenario,
+      retrievedAt,
+      quotes: items,
     }
   }
 
@@ -2304,6 +2461,17 @@ export async function dispatchCanvas(
       case 'firmware.check': {
         const outcome = await service.firmwareCheck(
           readString(input, 'canvasId'),
+          readOptionalNumber(input, 'expectedRevision'),
+        )
+        return { ok: true, value: outcome as unknown as JsonValue }
+      }
+      case 'quotes.refresh': {
+        const outcome = await service.refreshQuotes(
+          readString(input, 'canvasId'),
+          {
+            ...(typeof input.cardId === 'string' ? { cardId: input.cardId } : {}),
+            ...(typeof input.scenario === 'string' ? { scenario: input.scenario } : {}),
+          },
           readOptionalNumber(input, 'expectedRevision'),
         )
         return { ok: true, value: outcome as unknown as JsonValue }

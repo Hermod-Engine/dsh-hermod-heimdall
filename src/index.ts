@@ -117,6 +117,9 @@ export type {
   CanvasCandidate,
   CanvasCandidateOutcome,
   CanvasDiagnosticsOutcome,
+  CanvasQuoteItem,
+  CanvasQuoteOutcome,
+  CanvasQuoteRunner,
   CanvasDrawingOutcome,
   CanvasDrawingPreview,
   CanvasDrawingRunner,
@@ -469,6 +472,13 @@ export function apply(ctx: Context, config: Config): void {
         },
         input.bom,
       )
+    },
+    runQuotes: async (input) => {
+      const service = ctx.get(KNOWLEDGE_SERVICE) as Partial<CandidateServiceLike> | undefined
+      if (service === undefined || typeof service.quoteComponent !== 'function') {
+        throw new Error('hermodKnowledge.quoteComponent is not available (Mimir missing).')
+      }
+      return await service.quoteComponent(input)
     },
   })
   ctx.provide(CANVAS_SERVICE, canvasService)

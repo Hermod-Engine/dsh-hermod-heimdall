@@ -728,6 +728,103 @@ describe('selection candidates and binding', () => {
     ).toEqual([])
   })
 
+  it('refreshes simulated quotes and recomputes BOM risks', async () => {
+    const store = makeStore()
+    const calls: Record<string, unknown>[] = []
+    const service = new HermodCanvasService(store, {
+      runQuotes: async (input) => {
+        calls.push(input)
+        const scenario = input.scenario ?? 'normal'
+        return {
+          supplier: 'SIMULATED',
+          scenario,
+          retrievedAt: '2026-12-08T00:00:00.000Z',
+          quotes:
+            scenario === 'no-offer'
+              ? []
+              : [
+                  {
+                    supplier: 'SIMULATED',
+                    sku: 'SIM-TEST',
+                    stock: scenario === 'shortage' ? 1 : 5000,
+                    moq: 1,
+                    leadTimeDays: scenario === 'shortage' ? 45 : 5,
+                    unitPrice: 10,
+                    currency: 'CNY',
+                    retrievedAt: '2026-12-08T00:00:00.000Z',
+                  },
+                ],
+          libraryVersion: 'mimir-simulated-quotes@0.1.0',
+        }
+      },
+    })
+    const canvas = store.open({ stage: 'sourcing' })
+    const withTree = service.proposeTree(canvas.id)
+    const mcu = withTree.tree!.cards.find((card) => card.title === '主控单元')!
+    service.bindSelection(canvas.id, { cardId: mcu.id, candidate, quantity: 2 })
+
+    const refreshed = await service.refreshQuotes(canvas.id, { scenario: 'shortage' })
+    expect(calls[0]).toMatchObject({
+      mpn: candidate.mpn,
+      manufacturer: candidate.manufacturer,
+      quantity: 2,
+      scenario: 'shortage',
+    })
+    expect(refreshed).toMatchObject({
+      supplier: 'SIMULATED',
+      scenario: 'shortage',
+      retrievedAt: '2026-12-08T00:00:00.000Z',
+    })
+    expect(refreshed.quotes[0]).toMatchObject({
+      cardId: mcu.id,
+      mpn: candidate.mpn,
+      quantity: 2,
+    })
+    const card = refreshed.snapshot.tree!.cards.find((entry) => entry.id === mcu.id)!
+    expect(card.selection?.offers[0]).toMatchObject({
+      supplier: 'SIMULATED',
+      stock: 1,
+      leadTimeDays: 45,
+    })
+    const bom = service.bom(canvas.id)
+    expect(bom.rows.find((row) => row.mpn === candidate.mpn)?.risks).toEqual(
+      expect.arrayContaining(['INSUFFICIENT_STOCK', 'LONG_LEAD_TIME']),
+    )
+
+    const dispatched = await dispatchCanvas(service, 'quotes.refresh', {
+      canvasId: canvas.id,
+      cardId: mcu.id,
+      scenario: 'no-offer',
+    })
+    expect(dispatched.ok).toBe(true)
+    const noOffer = service.bom(canvas.id)
+    expect(noOffer.rows.find((row) => row.mpn === candidate.mpn)?.risks).toContain(
+      'NO_OFFER',
+    )
+  })
+
+  it('wraps quote provider failures without touching the canvas', async () => {
+    const store = makeStore()
+    const service = new HermodCanvasService(store, {
+      runQuotes: async () => {
+        throw new Error('quote provider exploded')
+      },
+    })
+    const canvas = store.open({ stage: 'sourcing' })
+    const withTree = service.proposeTree(canvas.id)
+    const mcu = withTree.tree!.cards.find((card) => card.title === '主控单元')!
+    const bound = service.bindSelection(canvas.id, { cardId: mcu.id, candidate, quantity: 2 })
+
+    await expect(service.refreshQuotes(canvas.id, { scenario: 'normal' })).rejects.toMatchObject(
+      { code: 'CANVAS_QUOTES_UNAVAILABLE', message: 'quote provider exploded' },
+    )
+    const after = store.get(canvas.id)
+    expect(after.revision).toBe(bound.revision)
+    const cardOf = (snapshot: typeof bound) =>
+      snapshot.tree!.cards.find((entry) => entry.id === mcu.id)?.selection?.offers
+    expect(cardOf(after)).toEqual(cardOf(bound))
+  })
+
   it('promotes an alternate only after re-checking candidate constraints', async () => {
     const seen: unknown[] = []
     const { service, store } = makeService(seen)
