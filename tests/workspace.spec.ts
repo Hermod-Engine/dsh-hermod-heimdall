@@ -216,6 +216,50 @@ describe('workspace projection', () => {
     expect(projection.nextActions.some((entry) => entry.kind === 'gate')).toBe(true)
   })
 
+  it('attaches selection reviews to their card as decision actions', () => {
+    const { store, snapshot } = proposalCanvas()
+    const mcu = snapshot.tree!.cards.find((card) => card.title === '主控单元')!
+    const recorded = store.recordClarifications(snapshot.id, [
+      {
+        field: `selection-review.${mcu.id}`,
+        title: `选型复核：${mcu.title}`,
+        evidence: '升级已纳入；可切换替代料 RP2040。',
+        options: [
+          {
+            id: 'keep',
+            label: '保留 ESP32-S3',
+            description: '维持主选型。',
+            cost: 'low',
+            risk: 'low',
+            downstream: [],
+          },
+          {
+            id: 'defer',
+            label: '暂缓选型复核',
+            description: '记录 Warning 热点。',
+            cost: 'low',
+            risk: 'medium',
+            downstream: [],
+          },
+        ],
+      },
+    ])
+    const review = recorded.decisionNodes[0]!
+    const projection = buildWorkspaceProjection(recorded.snapshot)
+    const card = projection.nodes.find((node) => node.id === `node:card:${mcu.id}`)
+    expect(card?.refs.decisionIds).toContain(review.id)
+    expect(card?.badges.decisions).toBe(1)
+    const action = projection.nextActions.find(
+      (entry) => entry.id === `decision:${review.id}`,
+    )
+    expect(action).toMatchObject({
+      kind: 'decision',
+      targetId: card?.id,
+      command: { type: 'answer-decision', nodeId: review.id },
+    })
+    expect(action?.title).toContain('选型复核')
+  })
+
   it('is deterministic and never mutates the snapshot', () => {
     const { snapshot } = proposalCanvas()
     const before = JSON.stringify(snapshot)

@@ -36,6 +36,7 @@ import type { StageEvidenceRule } from './executors.js'
 import { resolveDrawingSource } from './drawings.js'
 import { readFirmwareCheck, type FirmwareCheckReport } from './firmware.js'
 import { readManufacturing, type ManufacturingRecord } from './manufacturing.js'
+import { SELECTION_REVIEW_FIELD_PREFIX } from './selection-review.js'
 
 export type WorkspaceNodeKind = 'product' | 'domain' | 'card' | 'artifact'
 export type WorkspaceLayer = 0 | 1 | 2 | 3
@@ -586,6 +587,12 @@ function fieldTarget(
     if (nodeId !== undefined) return { nodeId }
     return { nodeId: PRODUCT_NODE_ID }
   }
+  if (field.startsWith(SELECTION_REVIEW_FIELD_PREFIX)) {
+    const cardId = field.slice(SELECTION_REVIEW_FIELD_PREFIX.length)
+    const nodeId = cardNodeByCardId.get(cardId)
+    if (nodeId !== undefined) return { nodeId }
+    return { nodeId: PRODUCT_NODE_ID }
+  }
   const first = field.split('.')[0] ?? ''
   if (first === 'powerBudget' && powerDomainId !== undefined) {
     return { nodeId: powerDomainId }
@@ -799,6 +806,13 @@ export function buildWorkspaceProjection(
         const product = nodes.find((node) => node.id === PRODUCT_NODE_ID)
         if (product !== undefined) product.orphaned = true
       }
+    } else if (decision.field.startsWith(SELECTION_REVIEW_FIELD_PREFIX)) {
+      const cardId = decision.field.slice(SELECTION_REVIEW_FIELD_PREFIX.length)
+      if (!nodeByCardId.has(cardId)) {
+        target = { nodeId: PRODUCT_NODE_ID }
+        const product = nodes.find((node) => node.id === PRODUCT_NODE_ID)
+        if (product !== undefined) product.orphaned = true
+      }
     }
     decisionOwner.set(decision.id, target.nodeId)
     const node = nodes.find((entry) => entry.id === target.nodeId)
@@ -958,13 +972,18 @@ export function buildWorkspaceProjection(
     const owner = decisionOwner.get(decision.id) ?? PRODUCT_NODE_ID
     const node = nodes.find((entry) => entry.id === owner)
     const upgrade = decision.field.startsWith('upgrade.')
+    const selectionReview = decision.field.startsWith(SELECTION_REVIEW_FIELD_PREFIX)
     nextActions.push(
       action(
         snapshot,
         `decision:${decision.id}`,
         'high',
         upgrade ? 'upgrade' : 'decision',
-        upgrade ? `处理升级提案：${node?.title ?? decision.field}` : decision.title,
+        upgrade
+          ? `处理升级提案：${node?.title ?? decision.field}`
+          : selectionReview
+            ? `完成选型复核：${node?.title ?? decision.field}`
+            : decision.title,
         decision.evidence,
         owner,
         { type: 'answer-decision', nodeId: decision.id },

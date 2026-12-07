@@ -38,6 +38,17 @@ export interface HeimdallToolDeps {
   recommend?: (request: RecommendationRequest) => Promise<RecommendationResult | undefined>
   /** Thor/Magni evidence resolver; absent in pure unit tests. */
   runEvidence?: RunEvidence
+  /**
+   * Canvas-service decision path. When present it also applies selection-review
+   * outcomes (switch requires Mimir candidate data). Tests without a service
+   * fall back to the store's synchronous resolution.
+   */
+  answerDecision?: (
+    canvasId: string,
+    nodeId: string,
+    input: { optionId?: string; freeText?: string; fieldValue?: JsonValue },
+    expectedRevision?: number,
+  ) => Promise<CanvasSnapshot>
 }
 
 /** @deprecated Use HeimdallToolDeps. */
@@ -535,17 +546,43 @@ export function createResolveDecisionTool(deps: HeimdallToolDeps): ToolDefinitio
     },
     async execute(args) {
       try {
-        const { snapshot, node } = deps.store.resolveDecision(args.canvasId, args.nodeId, {
-          ...(args.optionId === undefined ? {} : { optionId: args.optionId }),
-          ...(args.freeText === undefined ? {} : { freeText: args.freeText }),
-          ...(args.fieldValue === undefined ? {} : { fieldValue: args.fieldValue as JsonValue }),
-        })
-        emitCanvasEvent(
-          deps,
-          'decision-resolved',
-          `Decision ${args.nodeId} resolved on canvas ${snapshot.id}.`,
-          snapshot,
-        )
+        let snapshot: CanvasSnapshot
+        let node: DecisionNode
+        if (deps.answerDecision !== undefined) {
+          snapshot = await deps.answerDecision(
+            args.canvasId,
+            args.nodeId,
+            {
+              ...(args.optionId === undefined ? {} : { optionId: args.optionId }),
+              ...(args.freeText === undefined ? {} : { freeText: args.freeText }),
+              ...(args.fieldValue === undefined
+                ? {}
+                : { fieldValue: args.fieldValue as JsonValue }),
+            },
+          )
+          const resolved = snapshot.decisionNodes.find((entry) => entry.id === args.nodeId)
+          if (resolved === undefined) {
+            throw new CanvasError(
+              'CANVAS_DECISION_NOT_FOUND',
+              `Decision node ${args.nodeId} does not exist on canvas ${args.canvasId}.`,
+            )
+          }
+          node = resolved
+        } else {
+          const result = deps.store.resolveDecision(args.canvasId, args.nodeId, {
+            ...(args.optionId === undefined ? {} : { optionId: args.optionId }),
+            ...(args.freeText === undefined ? {} : { freeText: args.freeText }),
+            ...(args.fieldValue === undefined ? {} : { fieldValue: args.fieldValue as JsonValue }),
+          })
+          snapshot = result.snapshot
+          node = result.node
+          emitCanvasEvent(
+            deps,
+            'decision-resolved',
+            `Decision ${args.nodeId} resolved on canvas ${snapshot.id}.`,
+            snapshot,
+          )
+        }
         return {
           passed: true,
           action: 'decision-resolved',

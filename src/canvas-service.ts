@@ -79,6 +79,12 @@ import {
   type ModuleImpactPreview,
   type ModuleImpactRule,
 } from './impacts.js'
+import {
+  buildSelectionReviewDraft,
+  isSelectionReviewKind,
+  parseSelectionReviewOption,
+  selectionReviewCardId,
+} from './selection-review.js'
 import { isDesignStage, type DesignStage } from './stages.js'
 import {
   evaluateSelectionEligibility,
@@ -864,7 +870,7 @@ export interface CanvasService {
     nodeId: string,
     input: { optionId?: string; freeText?: string; fieldValue?: JsonValue },
     expectedRevision?: number,
-  ): CanvasSnapshot
+  ): Promise<CanvasSnapshot>
   assignModule(
     canvasId: string,
     input: {
@@ -1322,24 +1328,133 @@ export class HermodCanvasService implements CanvasService {
     return result
   }
 
-  answer(
+  async answer(
     canvasId: string,
     nodeId: string,
     input: { optionId?: string; freeText?: string; fieldValue?: JsonValue },
     expectedRevision?: number,
-  ): CanvasSnapshot {
+  ): Promise<CanvasSnapshot> {
+    const before = this.#store.get(canvasId)
+    const pending = before.decisionNodes.find((candidate) => candidate.id === nodeId)
+    const reviewCardId = pending === undefined ? undefined : selectionReviewCardId(pending)
+    const reviewOption = parseSelectionReviewOption(input.optionId)
+    if (reviewCardId !== undefined && reviewOption?.kind === 'switch') {
+      // Validate before resolving so a failed switch never leaves a resolved
+      // decision that disagrees with the card's actual primary selection.
+      await this.#alternateCandidate(canvasId, reviewCardId, reviewOption.mpn)
+    }
+
+    const upgrade = pending?.upgrade
+    const appliedUpgrade = before.tree?.cards.find(
+      (card) => card.id === upgrade?.cardId,
+    )
+    const upgradeAlreadyApplied =
+      upgrade !== undefined &&
+      Array.isArray(appliedUpgrade?.contract.upgrades) &&
+      appliedUpgrade.contract.upgrades.some(
+        (entry) => isObject(entry) && entry.proposalId === upgrade.proposalId,
+      )
+
     const result = this.#store.resolveDecision(canvasId, nodeId, input, expectedRevision)
-    const upgrade = result.node.upgrade
+    let snapshot = result.snapshot
+
+    if (reviewCardId !== undefined && pending !== undefined) {
+      snapshot = await this.#recordSelectionReviewOutcome(
+        canvasId,
+        pending,
+        result.node,
+        input,
+      )
+    }
+
+    let reviewOpened = false
+    const resolvedUpgrade = result.node.upgrade
+    if (
+      resolvedUpgrade !== undefined &&
+      input.optionId === 'apply' &&
+      !upgradeAlreadyApplied &&
+      isSelectionReviewKind(resolvedUpgrade.kind)
+    ) {
+      const card = snapshot.tree?.cards.find(
+        (candidate) => candidate.id === resolvedUpgrade.cardId,
+      )
+      if (card !== undefined) {
+        const draft = buildSelectionReviewDraft(card, {
+          proposalId: resolvedUpgrade.proposalId,
+          proposalTitle: result.node.title,
+          kind: resolvedUpgrade.kind,
+        })
+        if (draft !== undefined) {
+          const review = this.#store.recordClarifications(canvasId, [draft])
+          snapshot = review.snapshot
+          reviewOpened = review.createdDecisionNodes.length > 0
+        }
+      }
+    }
+
     let summary: string
-    if (upgrade !== undefined && input.optionId === 'apply') {
-      summary = `Applied upgrade ${upgrade.proposalId} to card ${upgrade.cardId}.`
-    } else if (upgrade !== undefined && input.optionId === 'defer') {
-      summary = `Deferred upgrade ${upgrade.proposalId} for card ${upgrade.cardId}.`
+    if (resolvedUpgrade !== undefined && input.optionId === 'apply') {
+      summary = `Applied upgrade ${resolvedUpgrade.proposalId} to card ${resolvedUpgrade.cardId}.`
+      if (reviewOpened) {
+        summary += ` Opened a selection review for card ${resolvedUpgrade.cardId}.`
+      }
+    } else if (resolvedUpgrade !== undefined && input.optionId === 'defer') {
+      summary = `Deferred upgrade ${resolvedUpgrade.proposalId} for card ${resolvedUpgrade.cardId}.`
+    } else if (reviewCardId !== undefined) {
+      summary = `Selection review ${nodeId} resolved with ${input.optionId ?? input.freeText ?? 'a field value'} for card ${reviewCardId}.`
     } else {
       summary = `Decision ${nodeId} resolved with ${input.optionId ?? input.freeText ?? 'a field value'}.`
     }
-    this.#emit('decision-resolved', summary, result.snapshot)
-    return result.snapshot
+    this.#emit('decision-resolved', summary, snapshot)
+    return snapshot
+  }
+
+  /** Apply keep/switch/defer/custom to the card and persist the audit record. */
+  async #recordSelectionReviewOutcome(
+    canvasId: string,
+    pending: DecisionNode,
+    resolved: DecisionNode,
+    input: { optionId?: string; freeText?: string; fieldValue?: JsonValue },
+  ): Promise<CanvasSnapshot> {
+    const cardId = selectionReviewCardId(pending)
+    if (cardId === undefined) return this.#store.get(canvasId)
+    const card = this.#store.get(canvasId).tree?.cards.find((entry) => entry.id === cardId)
+    const previousMpn = card?.selection?.mpn
+    const optionId = resolved.resolution?.optionId ?? input.optionId
+    const parsed = parseSelectionReviewOption(optionId)
+    let snapshot: CanvasSnapshot
+    let choice: 'keep' | 'switch' | 'defer' | 'custom'
+    let selectedMpn: string | undefined = previousMpn
+    let note: string | undefined = input.freeText?.trim()
+
+    if (parsed?.kind === 'switch') {
+      snapshot = await this.promoteAlternate(canvasId, cardId, parsed.mpn)
+      choice = 'switch'
+      selectedMpn = parsed.mpn
+    } else {
+      snapshot = this.#store.get(canvasId)
+      if (parsed?.kind === 'keep') {
+        choice = 'keep'
+      } else if (parsed?.kind === 'defer') {
+        choice = 'defer'
+        selectedMpn = undefined
+      } else {
+        choice = 'custom'
+        selectedMpn = undefined
+        if (note === undefined && input.fieldValue !== undefined) {
+          note = JSON.stringify(input.fieldValue)
+        }
+      }
+    }
+
+    return this.#store.recordSelectionReview(canvasId, {
+      cardId,
+      decisionId: resolved.id,
+      choice,
+      ...(previousMpn === undefined ? {} : { previousMpn }),
+      ...(selectedMpn === undefined ? {} : { selectedMpn }),
+      ...(note === undefined || note === '' ? {} : { note }),
+    })
   }
 
   assignModule(
@@ -2387,12 +2502,12 @@ export class HermodCanvasService implements CanvasService {
     )
   }
 
-  async promoteAlternate(
+  /** Resolve and validate one alternate against the card's hard constraints. */
+  async #alternateCandidate(
     canvasId: string,
     cardId: string,
     mpn: string,
-    expectedRevision?: number,
-  ): Promise<CanvasSnapshot> {
+  ): Promise<CanvasCandidate> {
     const canvas = this.#store.get(canvasId)
     const card = canvas.tree?.cards.find((entry) => entry.id === cardId)
     if (card === undefined) {
@@ -2449,6 +2564,39 @@ export class HermodCanvasService implements CanvasService {
         `alternate ${alternate.mpn} fails selection constraints: ${reasons.join('；')}`,
       )
     }
+    return match
+  }
+
+  async promoteAlternate(
+    canvasId: string,
+    cardId: string,
+    mpn: string,
+    expectedRevision?: number,
+  ): Promise<CanvasSnapshot> {
+    const canvas = this.#store.get(canvasId)
+    const card = canvas.tree?.cards.find((entry) => entry.id === cardId)
+    if (card === undefined) {
+      throw new CanvasError('CANVAS_TREE_INVALID', `Canvas ${canvasId} has no card ${cardId}.`)
+    }
+    if (card.selection === undefined) {
+      throw new CanvasError('CANVAS_SELECTION_INVALID', 'bind a primary selection first')
+    }
+    if (card.selection.locked) {
+      throw new CanvasError(
+        'CANVAS_SELECTION_INVALID',
+        'primary selection is locked; unlock it before promoting an alternate',
+      )
+    }
+    const alternate = (card.alternates ?? []).find(
+      (entry) => entry.mpn.toLowerCase() === mpn.toLowerCase(),
+    )
+    if (alternate === undefined) {
+      throw new CanvasError(
+        'CANVAS_SELECTION_INVALID',
+        `card ${cardId} has no alternate ${mpn}`,
+      )
+    }
+    const match = await this.#alternateCandidate(canvasId, cardId, alternate.mpn)
     const at = new Date().toISOString()
     return this.#updateTree(
       canvasId,
@@ -3164,7 +3312,7 @@ export async function dispatchCanvas(
         return { ok: true, value: result as unknown as JsonValue }
       }
       case 'answer': {
-        const canvas = service.answer(
+        const canvas = await service.answer(
           readString(input, 'canvasId'),
           readString(input, 'nodeId'),
           isObject(input.resolution)

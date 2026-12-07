@@ -159,6 +159,7 @@ export const CANVAS_HISTORY_REASONS = [
   'contract-updated',
   'decision-updated',
   'decision-resolved',
+  'selection-reviewed',
   'recommendation-applied',
   'hotspot-marked',
   'gate-run',
@@ -912,6 +913,84 @@ export class CanvasStore {
     this.#persist()
 
     return { snapshot: clone(canvas), node: clone(node) }
+  }
+
+  /**
+   * Persist the outcome of a `selection-review.<cardId>` decision on the card
+   * contract. Keep/defer/custom never change the primary selection; switching
+   * is performed by the service (it needs Mimir candidate data) before this
+   * record is written.
+   */
+  recordSelectionReview(
+    canvasId: string,
+    input: {
+      cardId: string
+      decisionId: string
+      choice: 'keep' | 'switch' | 'defer' | 'custom'
+      previousMpn?: string
+      selectedMpn?: string
+      note?: string
+    },
+    expectedRevision?: number,
+  ): CanvasSnapshot {
+    const canvas = this.#require(canvasId)
+    this.#checkRevision(canvas, expectedRevision)
+    const card = canvas.tree?.cards.find((candidate) => candidate.id === input.cardId)
+    if (card === undefined) {
+      throw new CanvasError(
+        'CANVAS_TREE_INVALID',
+        `Canvas ${canvasId} has no card ${input.cardId}.`,
+      )
+    }
+    const at = this.#now()
+    this.#reopen(canvas, at)
+    const reviews = Array.isArray(card.contract.selectionReviews)
+      ? [...card.contract.selectionReviews]
+      : []
+    reviews.push({
+      decisionId: input.decisionId,
+      cardId: input.cardId,
+      choice: input.choice,
+      ...(input.previousMpn === undefined ? {} : { previousMpn: input.previousMpn }),
+      ...(input.selectedMpn === undefined ? {} : { selectedMpn: input.selectedMpn }),
+      ...(input.note === undefined ? {} : { note: input.note }),
+      reviewedAt: at,
+    })
+    card.contract = { ...card.contract, selectionReviews: reviews }
+
+    if (input.choice === 'defer' || input.choice === 'custom') {
+      const reason =
+        input.choice === 'defer'
+          ? `选型复核暂缓：${card.title}`
+          : `选型复核自由方案待落实：${card.title}`
+      const path = `selection-review.${input.cardId}`
+      const exists = canvas.riskHotspots.some(
+        (hotspot) =>
+          hotspot.reason === reason &&
+          hotspot.target.kind === 'contract-field' &&
+          hotspot.target.path === path,
+      )
+      if (!exists) {
+        canvas.riskHotspots.push({
+          id: `rh_${this.#newId()}`,
+          level: 'Warning',
+          reason,
+          target: { kind: 'contract-field', path },
+          createdAt: at,
+        })
+      }
+    }
+
+    canvas.revision += 1
+    canvas.updatedAt = at
+    canvas.history.push({
+      at,
+      reason: 'selection-reviewed',
+      from: canvas.state,
+      to: canvas.state,
+    })
+    this.#persist()
+    return clone(canvas)
   }
 
   /**

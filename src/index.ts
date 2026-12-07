@@ -407,7 +407,7 @@ export function apply(ctx: Context, config: Config): void {
   }
 
   const canvasService = new HermodCanvasService(store, {
-    onEvent: (event) => ctx.emit('hermod/canvas-event', event),
+    onEvent: (event) => deps.onCanvasEvent?.(event),
     moduleImpactRules: config.moduleImpactRules,
     stageRequirements: config.stageRequirements,
     stageEvidence: config.stageEvidence,
@@ -568,6 +568,8 @@ export function apply(ctx: Context, config: Config): void {
       )
     },
   })
+  deps.answerDecision = (canvasId, nodeId, input, expectedRevision) =>
+    canvasService.answer(canvasId, nodeId, input, expectedRevision)
   ctx.provide(CANVAS_SERVICE, canvasService)
   ctx.inject(['connection', 'webServer'], (scope) => {
     const dispose = registerCanvasRpc(scope, canvasService)
@@ -616,6 +618,24 @@ export type {
   BomMissingSelection,
   BomRow,
 } from './bom.js'
+
+export {
+  SELECTION_REVIEW_DEFER,
+  SELECTION_REVIEW_FIELD_PREFIX,
+  SELECTION_REVIEW_KEEP,
+  SELECTION_REVIEW_KINDS,
+  SELECTION_REVIEW_SWITCH_PREFIX,
+  buildSelectionReviewDraft,
+  isSelectionReviewDecision,
+  isSelectionReviewKind,
+  parseSelectionReviewOption,
+  selectionReviewCardId,
+  selectionReviewField,
+} from './selection-review.js'
+export type {
+  ParsedSelectionReviewOption,
+  SelectionReviewSource,
+} from './selection-review.js'
 
 export { buildDiagnostics, DIAGNOSTICS_FORMAT } from './diagnostics.js'
 export type {

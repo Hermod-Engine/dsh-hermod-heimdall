@@ -728,6 +728,131 @@ describe('selection candidates and binding', () => {
     ).toEqual([])
   })
 
+  async function openSelectionReview(): Promise<{
+    service: HermodCanvasService
+    store: CanvasStore
+    canvasId: string
+    cardId: string
+    review: { id: string; options: { id: string }[] }
+  }> {
+    const seen: unknown[] = []
+    const { service, store } = makeService(seen)
+    const canvas = store.open({ stage: 'sourcing' })
+    const withTree = service.proposeTree(canvas.id)
+    const mcu = withTree.tree!.cards.find((card) => card.title === '主控单元')!
+    service.bindSelection(canvas.id, { cardId: mcu.id, candidate, quantity: 2 })
+    service.addAlternate(canvas.id, {
+      cardId: mcu.id,
+      candidate: alternateCandidate,
+      reason: '缺货替代',
+    })
+    service.setSelectionLock(canvas.id, mcu.id, false)
+
+    const reported = service.reportDebug(withTree.id, {
+      symptom: 'USB 供电不稳定',
+      cardIds: [mcu.id],
+    })
+    const resolved = service.resolveDebugCase(
+      withTree.id,
+      reported.case.id,
+      'passed',
+      '示波器实测 5.02V，纹波 18mV',
+    )
+    const proposal = service
+      .debugUpgrades(withTree.id, resolved.case.id)
+      .find((entry) => entry.cardId === mcu.id)!
+    const applied = service.applyDebugUpgrades(withTree.id, resolved.case.id, [proposal.id])
+    const appliedNode = applied.decisionNodes[0]!
+    const answered = await service.answer(withTree.id, appliedNode.id, { optionId: 'apply' })
+    const review = answered.decisionNodes.find(
+      (node) => node.field === `selection-review.${mcu.id}`,
+    )!
+    return {
+      service,
+      store,
+      canvasId: withTree.id,
+      cardId: mcu.id,
+      review: review as unknown as { id: string; options: { id: string }[] },
+    }
+  }
+
+  it('switches to an alternate through a selection review after an upgrade', async () => {
+    const { service, canvasId, cardId, review } = await openSelectionReview()
+    expect(review.options.map((option) => option.id)).toEqual([
+      'keep',
+      'switch:RP2040',
+      'defer',
+    ])
+
+    const switched = await service.answer(canvasId, review.id, {
+      optionId: 'switch:RP2040',
+    })
+    const card = switched.tree!.cards.find((entry) => entry.id === cardId)!
+    expect(card.selection?.mpn).toBe('RP2040')
+    expect(card.alternates).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ mpn: 'ESP32-S3-WROOM-1-N8R8', reason: '原主选型' }),
+      ]),
+    )
+    expect(card.contract.selectionReviews).toEqual([
+      expect.objectContaining({
+        choice: 'switch',
+        previousMpn: 'ESP32-S3-WROOM-1-N8R8',
+        selectedMpn: 'RP2040',
+      }),
+    ])
+  })
+
+  it('keeps the primary selection and records the review outcome', async () => {
+    const { service, canvasId, cardId, review } = await openSelectionReview()
+    const kept = await service.answer(canvasId, review.id, { optionId: 'keep' })
+    const card = kept.tree!.cards.find((entry) => entry.id === cardId)!
+    expect(card.selection?.mpn).toBe('ESP32-S3-WROOM-1-N8R8')
+    expect(card.contract.selectionReviews).toEqual([
+      expect.objectContaining({ choice: 'keep', selectedMpn: 'ESP32-S3-WROOM-1-N8R8' }),
+    ])
+    expect(kept.riskHotspots).not.toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ target: { kind: 'contract-field', path: `selection-review.${cardId}` } }),
+      ]),
+    )
+  })
+
+  it('defers a selection review with a warning hotspot and no selection change', async () => {
+    const { service, canvasId, cardId, review } = await openSelectionReview()
+    const deferred = await service.answer(canvasId, review.id, { optionId: 'defer' })
+    const card = deferred.tree!.cards.find((entry) => entry.id === cardId)!
+    expect(card.selection?.mpn).toBe('ESP32-S3-WROOM-1-N8R8')
+    expect(card.contract.selectionReviews).toEqual([
+      expect.objectContaining({ choice: 'defer' }),
+    ])
+    expect(deferred.riskHotspots).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          level: 'Warning',
+          target: { kind: 'contract-field', path: `selection-review.${cardId}` },
+        }),
+      ]),
+    )
+  })
+
+  it('rejects an ineligible switch before resolving the decision', async () => {
+    const { service, store, canvasId, cardId, review } = await openSelectionReview()
+    service.setSelectionConstraints(canvasId, cardId, [
+      { attribute: 'voltageMax', max: 3 },
+    ])
+
+    await expect(
+      service.answer(canvasId, review.id, { optionId: 'switch:RP2040' }),
+    ).rejects.toMatchObject({ code: 'CANVAS_SELECTION_INVALID' })
+
+    const after = store.get(canvasId)
+    expect(after.decisionNodes.find((node) => node.id === review.id)?.resolution).toBeUndefined()
+    expect(
+      after.tree!.cards.find((entry) => entry.id === cardId)?.selection?.mpn,
+    ).toBe('ESP32-S3-WROOM-1-N8R8')
+  })
+
   it('refreshes simulated quotes and recomputes BOM risks', async () => {
     const store = makeStore()
     const calls: Record<string, unknown>[] = []
@@ -1353,7 +1478,7 @@ describe('debug sessions', () => {
     })
   })
 
-  it('applies upgrade decisions into the card contract and defers with a hotspot', () => {
+  it('applies upgrade decisions into the card contract and defers with a hotspot', async () => {
     const store = makeStore()
     const service = new HermodCanvasService(store)
     const canvas = service.open({ stage: 'proposal' })
@@ -1381,20 +1506,20 @@ describe('debug sessions', () => {
       kind: power.kind,
     })
 
-    const answered = service.answer(tree.id, appliedNode.id, { optionId: 'apply' })
+    const answered = await service.answer(tree.id, appliedNode.id, { optionId: 'apply' })
     const card = answered.tree?.cards.find((entry) => entry.id === power.cardId)
     expect(card?.contract.upgrades).toEqual([
       expect.objectContaining({ proposalId: power.id, kind: power.kind }),
     ])
     expect(card?.contract.acceptance).toContain(power.action)
 
-    const again = service.answer(tree.id, appliedNode.id, { optionId: 'apply' })
+    const again = await service.answer(tree.id, appliedNode.id, { optionId: 'apply' })
     const againCard = again.tree?.cards.find((entry) => entry.id === power.cardId)
     expect(againCard?.contract.upgrades).toHaveLength(1)
 
     const deferred = service.applyDebugUpgrades(tree.id, resolved.case.id, [other.id])
     const deferredNode = deferred.decisionNodes[0]!
-    const deferredAnswer = service.answer(tree.id, deferredNode.id, { optionId: 'defer' })
+    const deferredAnswer = await service.answer(tree.id, deferredNode.id, { optionId: 'defer' })
     const otherCard = deferredAnswer.tree?.cards.find((entry) => entry.id === other.cardId)
     expect(otherCard?.contract.deferredUpgrades).toEqual([
       expect.objectContaining({ proposalId: other.id }),
