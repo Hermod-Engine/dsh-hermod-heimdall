@@ -7,6 +7,7 @@
  * same state machine and revision guarantees.
  */
 
+import { createHash } from 'node:crypto'
 import { readFileSync, statSync } from 'node:fs'
 import {
   CanvasError,
@@ -51,10 +52,14 @@ import {
   MANUFACTURING_LIBRARY_VERSION,
   checkManufacturing,
   manufacturingContractPatch,
+  manufacturingDfmReport,
+  manufacturingHandoffPatch,
   manufacturingRecord,
   normalizeManufacturingResult,
   readManufacturing,
   type ManufacturingCheckReport,
+  type ManufacturingDfmReport,
+  type ManufacturingHandoff,
   type ManufacturingRecord,
 } from './manufacturing.js'
 import {
@@ -368,10 +373,24 @@ export type CanvasManufacturingRunner = (input: {
   signal?: AbortSignal
 }) => Promise<unknown>
 
+/** DFM preflight callback wired by Heimdall's plugin entry to Thor. */
+export type CanvasDfmRunner = (input: {
+  projectPath: string
+  panel?: JsonValue
+  impedance?: JsonValue
+  signal?: AbortSignal
+}) => Promise<unknown>
+
 /** Result of generating a manufacturing package and writing it to the contract. */
 export interface CanvasManufacturingOutcome {
   record: ManufacturingRecord
   check: ManufacturingCheckReport
+  snapshot: CanvasSnapshot
+}
+
+/** Result of building a local-only board-house handoff manifest. */
+export interface CanvasManufacturingHandoffOutcome {
+  handoff: ManufacturingHandoff
   snapshot: CanvasSnapshot
 }
 
@@ -874,6 +893,11 @@ export interface CanvasService {
     canvasId: string,
     expectedRevision?: number,
   ): Promise<CanvasManufacturingCheckOutcome>
+  /** Build a checksummed local handoff manifest; never uploads. */
+  manufacturingHandoff(
+    canvasId: string,
+    expectedRevision?: number,
+  ): Promise<CanvasManufacturingHandoffOutcome>
   /** Run the deterministic firmware manifest and optional pin check, then persist the report. */
   firmwareCheck(
     canvasId: string,
@@ -1016,6 +1040,8 @@ export interface CanvasServiceOptions {
   runQuotes?: CanvasQuoteRunner
   /** Manufacturing exporter; absent when Thor does not expose exportManufacturing. */
   runManufacturing?: CanvasManufacturingRunner
+  /** DFM preflight; absent when Thor does not expose checkDfm. */
+  runDfm?: CanvasDfmRunner
   /** Stage requirements used by the workspace next-action projection. */
   stageRequirements?: Record<string, string[]>
   /** Stage evidence rules used to derive field stages in the workspace. */
@@ -1035,6 +1061,7 @@ export class HermodCanvasService implements CanvasService {
   readonly #runCandidates: CanvasCandidateRunner | undefined
   readonly #runQuotes: CanvasQuoteRunner | undefined
   readonly #runManufacturing: CanvasManufacturingRunner | undefined
+  readonly #runDfm: CanvasDfmRunner | undefined
   readonly #stageRequirements: Record<string, string[]> | undefined
   readonly #stageEvidence: Record<string, StageEvidenceRule[]> | undefined
   readonly #diagnostics: (() => Record<string, JsonValue>) | undefined
@@ -1050,6 +1077,7 @@ export class HermodCanvasService implements CanvasService {
     this.#runCandidates = options.runCandidates
     this.#runQuotes = options.runQuotes
     this.#runManufacturing = options.runManufacturing
+    this.#runDfm = options.runDfm
     this.#stageRequirements = options.stageRequirements
     this.#stageEvidence = options.stageEvidence
     this.#diagnostics = options.diagnostics
@@ -1506,8 +1534,11 @@ export class HermodCanvasService implements CanvasService {
         `Canvas ${canvasId} has no manufacturing package; run manufacturing.generate first.`,
       )
     }
-    const check = this.#manufacturingCheck(record, canvas)
+    const dfm = await this.#runDfmCheck(canvas)
+    const check = this.#manufacturingCheck(record, canvas, dfm)
     const next: ManufacturingRecord = { ...record, check }
+    if (dfm === undefined) delete next.dfm
+    else next.dfm = dfm
     const result = this.#store.revise(
       canvasId,
       manufacturingContractPatch(next),
@@ -1519,6 +1550,81 @@ export class HermodCanvasService implements CanvasService {
       result.snapshot,
     )
     return { record: next, check, snapshot: result.snapshot }
+  }
+
+  async manufacturingHandoff(
+    canvasId: string,
+    expectedRevision?: number,
+  ): Promise<CanvasManufacturingHandoffOutcome> {
+    const canvas = this.#store.get(canvasId)
+    const record = readManufacturing(canvas.contract)
+    if (record === undefined || record.check?.passed !== true) {
+      throw new CanvasError(
+        'CANVAS_MANUFACTURING_NOT_READY',
+        `Canvas ${canvasId} has no ready manufacturing package; generate and pass readiness first.`,
+      )
+    }
+    const entries = [
+      { name: 'board.kicad_pcb', path: record.boardPath },
+      ...record.files.gerber.files.map((file) => ({ name: file.name, path: file.path })),
+      ...record.files.drill.files.map((file) => ({ name: file.name, path: file.path })),
+      { name: 'position.csv', path: record.files.position.path },
+    ]
+    const files = entries.map((entry) => {
+      let bytes: Buffer
+      try {
+        bytes = readFileSync(entry.path)
+      } catch {
+        throw new CanvasError(
+          'CANVAS_MANUFACTURING_NOT_READY',
+          `Handoff source is missing: ${entry.path}`,
+        )
+      }
+      return {
+        name: entry.name,
+        path: entry.path,
+        bytes: bytes.length,
+        sha256: createHash('sha256').update(bytes).digest('hex'),
+      }
+    })
+    const order = isObject(canvas.contract.manufacturingOrder)
+      ? canvas.contract.manufacturingOrder
+      : {}
+    const requested = typeof order.quantity === 'number' ? Math.floor(order.quantity) : 5
+    const quantity = Math.max(1, Math.min(100_000, requested))
+    const panel = isObject(canvas.contract.manufacturingPanel)
+      ? (canvas.contract.manufacturingPanel as Record<string, JsonValue>)
+      : undefined
+    const impedance = isObject(canvas.contract.manufacturingImpedance)
+      ? (canvas.contract.manufacturingImpedance as Record<string, JsonValue>)
+      : undefined
+    const handoff: ManufacturingHandoff = {
+      generatedAt: new Date().toISOString(),
+      packageGeneratedAt: record.generatedAt,
+      boardPath: record.boardPath,
+      quantity,
+      transport: 'local',
+      checksumAlgorithm: 'sha256',
+      files,
+      totals: {
+        files: files.length,
+        bytes: files.reduce((sum, file) => sum + file.bytes, 0),
+      },
+      ...(panel === undefined ? {} : { panel }),
+      ...(impedance === undefined ? {} : { impedance }),
+      note: '本地交付清单；尚未上传板厂。真实下单需配置板厂适配器与凭证。',
+    }
+    const result = this.#store.revise(
+      canvasId,
+      manufacturingHandoffPatch(handoff),
+      expectedRevision,
+    )
+    this.#emit(
+      'revised',
+      `Built a local board-house handoff for ${files.length} files (${quantity} boards, SHA-256).`,
+      result.snapshot,
+    )
+    return { handoff, snapshot: result.snapshot }
   }
 
   async generateManufacturing(
@@ -1582,7 +1688,9 @@ export class HermodCanvasService implements CanvasService {
         error instanceof Error ? error.message : String(error),
       )
     }
-    const check = this.#manufacturingCheck(record, canvas)
+    record.dfm = await this.#runDfmCheck(canvas, signal)
+    if (record.dfm === undefined) delete record.dfm
+    const check = this.#manufacturingCheck(record, canvas, record.dfm)
     const next: ManufacturingRecord = { ...record, check }
     const result = this.#store.revise(
       canvasId,
@@ -1597,9 +1705,37 @@ export class HermodCanvasService implements CanvasService {
     return { record: next, check, snapshot: result.snapshot }
   }
 
+  #runDfmCheck(
+    canvas: CanvasSnapshot,
+    signal?: AbortSignal,
+  ): Promise<ManufacturingDfmReport | undefined> {
+    if (this.#runDfm === undefined) return Promise.resolve(undefined)
+    const boardPath =
+      typeof canvas.contract.boardPath === 'string' ? canvas.contract.boardPath.trim() : ''
+    if (boardPath === '') return Promise.resolve(undefined)
+    const panel = isObject(canvas.contract.manufacturingPanel)
+      ? (canvas.contract.manufacturingPanel as JsonValue)
+      : undefined
+    const impedance = isObject(canvas.contract.manufacturingImpedance)
+      ? (canvas.contract.manufacturingImpedance as JsonValue)
+      : undefined
+    return this.#runDfm({
+      projectPath: boardPath,
+      ...(panel === undefined ? {} : { panel }),
+      ...(impedance === undefined ? {} : { impedance }),
+      ...(signal === undefined ? {} : { signal }),
+    })
+      .then((raw) => manufacturingDfmReport(raw, new Date().toISOString()))
+      .catch((error: unknown) => {
+        if (signal?.aborted === true) signal.throwIfAborted()
+        return undefined
+      })
+  }
+
   #manufacturingCheck(
     record: ManufacturingRecord,
     canvas: CanvasSnapshot,
+    dfm?: ManufacturingDfmReport,
   ): ManufacturingCheckReport {
     const bomErrors =
       canvas.tree === undefined ? undefined : this.bomCompleteness(canvas.id).errors.length
@@ -1607,7 +1743,7 @@ export class HermodCanvasService implements CanvasService {
     const drc = reports
       .flatMap((report) => report.checks)
       .find((check) => check.check === 'drc')
-    return checkManufacturing(record, {
+    const report = checkManufacturing(record, {
       probe: {
         stat: (path: string) => {
           try {
@@ -1621,7 +1757,15 @@ export class HermodCanvasService implements CanvasService {
       checkedAt: new Date().toISOString(),
       ...(bomErrors === undefined ? {} : { bomErrors }),
       ...(drc === undefined ? {} : { drcPassed: drc.passed }),
+      ...(dfm === undefined ? {} : { dfm }),
     })
+    if (dfm === undefined) {
+      report.warnings.push({
+        code: 'MANUFACTURING_DFM_UNAVAILABLE',
+        message: 'DFM preflight is unavailable; install or upgrade Thor to check panelization and impedance.',
+      })
+    }
+    return report
   }
 
   async previewDrawing(
@@ -2661,6 +2805,13 @@ export async function dispatchCanvas(
       }
       case 'manufacturing.check': {
         const outcome = await service.checkManufacturing(
+          readString(input, 'canvasId'),
+          readOptionalNumber(input, 'expectedRevision'),
+        )
+        return { ok: true, value: outcome as unknown as JsonValue }
+      }
+      case 'manufacturing.handoff': {
+        const outcome = await service.manufacturingHandoff(
           readString(input, 'canvasId'),
           readOptionalNumber(input, 'expectedRevision'),
         )

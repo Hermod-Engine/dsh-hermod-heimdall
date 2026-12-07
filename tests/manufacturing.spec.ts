@@ -2,9 +2,12 @@ import { describe, expect, it } from 'vitest'
 import {
   checkManufacturing,
   manufacturingContractPatch,
+  manufacturingDfmReport,
+  manufacturingHandoffPatch,
   manufacturingRecord,
   normalizeManufacturingResult,
   readManufacturing,
+  readManufacturingHandoff,
 } from '../src/manufacturing.js'
 
 function execution(overrides: Record<string, unknown> = {}) {
@@ -51,6 +54,60 @@ const sizes: Record<string, number> = {
 }
 const probe = {
   stat: (path: string) => sizes[path],
+}
+
+function dfmPayload(overrides: Record<string, unknown> = {}) {
+  return {
+    schema_version: 'thor.evidence.v1',
+    passed: true,
+    tool: 'thor_check_dfm',
+    library_version: 'hermod-thor-dfm@0.1.0',
+    errors: [],
+    evidence: [{ kind: 'board', detail: '20 x 20 mm' }],
+    details: {
+      board: {
+        segments: 4,
+        closedPrimitives: 1,
+        closed: true,
+        widthMm: 20,
+        heightMm: 20,
+        bboxAreaMm2: 400,
+        origin: [90, 90],
+      },
+      panel: {
+        checked: true,
+        widthMm: 100,
+        heightMm: 100,
+        gapMm: 2,
+        edgeRailMm: 5,
+        columns: 4,
+        rows: 4,
+        count: 16,
+        utilization: 0.64,
+      },
+      impedance: {
+        checked: true,
+        stackup: {
+          dielectricHeightMm: 0.2,
+          traceThicknessMm: 0.035,
+          dielectricConstant: 4.3,
+        },
+        rules: [
+          {
+            name: 'USB',
+            traceWidthMm: 0.3,
+            targetOhm: 50,
+            toleranceOhm: 5,
+            computedOhm: 53.5191,
+            passed: true,
+          },
+        ],
+      },
+      checks: [{ code: 'EDGE_CUTS', passed: true, detail: '4 segments' }],
+      warnings: [],
+    },
+    ...overrides,
+  }
 }
 
 function record() {
@@ -129,6 +186,64 @@ describe('manufacturing contract', () => {
       'MANUFACTURING_BOM_INCOMPLETE',
       'MANUFACTURING_DRC_FAILED',
     ])
+  })
+
+  it('normalizes DFM checks and blocks readiness on DFM errors', () => {
+    const report = manufacturingDfmReport(dfmPayload(), 'now')
+    expect(report).toMatchObject({
+      passed: true,
+      tool: 'thor_check_dfm',
+      board: { widthMm: 20, closed: true },
+      panel: { checked: true, count: 16 },
+    })
+    expect(report.impedance?.rules?.[0]?.computedOhm).toBeCloseTo(53.5191, 3)
+
+    const pass = checkManufacturing(record(), { probe, checkedAt: 'now', dfm: report })
+    expect(pass.passed).toBe(true)
+
+    const failedDfm = manufacturingDfmReport(
+      dfmPayload({
+        passed: false,
+        errors: [{ code: 'EDGE_CUTS_OPEN', message: 'open loop' }],
+        details: {
+          ...dfmPayload().details,
+          warnings: [{ code: 'PANEL_LOW_UTILIZATION', message: 'low' }],
+        },
+      }),
+      'now',
+    )
+    const failed = checkManufacturing(record(), {
+      probe,
+      checkedAt: 'now',
+      dfm: failedDfm,
+    })
+    expect(failed.passed).toBe(false)
+    expect(failed.errors.map((entry) => entry.code)).toContain('EDGE_CUTS_OPEN')
+    expect(failed.warnings.map((entry) => entry.code)).toContain('PANEL_LOW_UTILIZATION')
+  })
+
+  it('round-trips the handoff manifest', () => {
+    const handoff = {
+      generatedAt: '2026-12-08T00:02:00.000Z',
+      packageGeneratedAt: '2026-12-08T00:00:00.000Z',
+      boardPath: '/tmp/board.kicad_pcb',
+      quantity: 5,
+      transport: 'local' as const,
+      checksumAlgorithm: 'sha256' as const,
+      files: [
+        {
+          name: 'board.kicad_pcb',
+          path: '/tmp/board.kicad_pcb',
+          bytes: 2048,
+          sha256: 'a'.repeat(64),
+        },
+      ],
+      totals: { files: 1, bytes: 2048 },
+      note: 'local only',
+    }
+    const patched = manufacturingHandoffPatch(handoff)
+    expect(readManufacturingHandoff(patched)).toEqual(handoff)
+    expect(readManufacturingHandoff({ manufacturingHandoff: { transport: 'cloud' } })).toBeUndefined()
   })
 
   it('round-trips the contract record and rejects malformed payloads', () => {

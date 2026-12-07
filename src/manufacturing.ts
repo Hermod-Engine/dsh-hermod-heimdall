@@ -60,6 +60,92 @@ export interface ManufacturingCheckReport {
   }
 }
 
+export interface ManufacturingDfmCheck {
+  code: string
+  passed: boolean
+  detail: string
+}
+
+export interface ManufacturingDfmBoard {
+  segments: number
+  closedPrimitives: number
+  closed: boolean
+  widthMm: number
+  heightMm: number
+  bboxAreaMm2: number
+  origin?: [number, number]
+}
+
+export interface ManufacturingDfmPanel {
+  checked: boolean
+  reason?: string
+  widthMm?: number
+  heightMm?: number
+  gapMm?: number
+  edgeRailMm?: number
+  usableWidthMm?: number
+  usableHeightMm?: number
+  columns?: number
+  rows?: number
+  count?: number
+  utilization?: number
+}
+
+export interface ManufacturingDfmImpedanceRule {
+  name?: string
+  net?: string
+  traceWidthMm: number
+  targetOhm: number
+  toleranceOhm: number
+  computedOhm: number
+  passed: boolean
+}
+
+export interface ManufacturingDfmImpedance {
+  checked: boolean
+  reason?: string
+  stackup?: {
+    dielectricHeightMm: number
+    traceThicknessMm: number
+    dielectricConstant: number
+  }
+  rules?: ManufacturingDfmImpedanceRule[]
+}
+
+export interface ManufacturingDfmReport {
+  passed: boolean
+  checkedAt: string
+  tool: string
+  libraryVersion: string
+  board?: ManufacturingDfmBoard
+  panel?: ManufacturingDfmPanel
+  impedance?: ManufacturingDfmImpedance
+  checks: ManufacturingDfmCheck[]
+  errors: ManufacturingIssue[]
+  warnings: ManufacturingIssue[]
+}
+
+export interface ManufacturingHandoffFile {
+  name: string
+  path: string
+  bytes: number
+  sha256: string
+}
+
+export interface ManufacturingHandoff {
+  generatedAt: string
+  packageGeneratedAt: string
+  boardPath: string
+  quantity: number
+  transport: 'local'
+  checksumAlgorithm: 'sha256'
+  files: ManufacturingHandoffFile[]
+  totals: { files: number; bytes: number }
+  panel?: Record<string, JsonValue>
+  impedance?: Record<string, JsonValue>
+  note: string
+}
+
 export interface ManufacturingRecord {
   generatedAt: string
   boardPath: string
@@ -68,6 +154,7 @@ export interface ManufacturingRecord {
   files: ManufacturingFiles
   totalBytes: number
   check?: ManufacturingCheckReport
+  dfm?: ManufacturingDfmReport
 }
 
 export interface ManufacturingExecution {
@@ -226,6 +313,174 @@ export function manufacturingRecord(
   }
 }
 
+function readIssueList(value: unknown): ManufacturingIssue[] | undefined {
+  if (value === undefined) return []
+  if (!Array.isArray(value)) return undefined
+  const issues: ManufacturingIssue[] = []
+  for (const entry of value) {
+    const record = asRecord(entry)
+    if (record === undefined || typeof record.code !== 'string' || typeof record.message !== 'string') {
+      return undefined
+    }
+    issues.push({ code: record.code, message: record.message })
+  }
+  return issues
+}
+
+function readDfmCheckList(value: unknown): ManufacturingDfmCheck[] | undefined {
+  if (!Array.isArray(value)) return undefined
+  const checks: ManufacturingDfmCheck[] = []
+  for (const entry of value) {
+    const record = asRecord(entry)
+    if (
+      record === undefined ||
+      typeof record.code !== 'string' ||
+      typeof record.passed !== 'boolean' ||
+      typeof record.detail !== 'string'
+    ) {
+      return undefined
+    }
+    checks.push({ code: record.code, passed: record.passed, detail: record.detail })
+  }
+  return checks
+}
+
+function readDfmBoard(value: unknown): ManufacturingDfmBoard | undefined | null {
+  if (value === undefined) return undefined
+  const record = asRecord(value)
+  if (
+    record === undefined ||
+    typeof record.segments !== 'number' ||
+    typeof record.closedPrimitives !== 'number' ||
+    typeof record.closed !== 'boolean' ||
+    typeof record.widthMm !== 'number' ||
+    typeof record.heightMm !== 'number' ||
+    typeof record.bboxAreaMm2 !== 'number'
+  ) {
+    return null
+  }
+  const origin = Array.isArray(record.origin) && record.origin.length === 2 &&
+    typeof record.origin[0] === 'number' && typeof record.origin[1] === 'number'
+    ? ([record.origin[0], record.origin[1]] as [number, number])
+    : undefined
+  return {
+    segments: record.segments,
+    closedPrimitives: record.closedPrimitives,
+    closed: record.closed,
+    widthMm: record.widthMm,
+    heightMm: record.heightMm,
+    bboxAreaMm2: record.bboxAreaMm2,
+    ...(origin === undefined ? {} : { origin }),
+  }
+}
+
+function readDfmPanel(value: unknown): ManufacturingDfmPanel | undefined | null {
+  if (value === undefined) return undefined
+  const record = asRecord(value)
+  if (record === undefined || typeof record.checked !== 'boolean') return null
+  const numeric = (key: string): number | undefined => {
+    const candidate = record[key]
+    return typeof candidate === 'number' && Number.isFinite(candidate) ? candidate : undefined
+  }
+  return {
+    checked: record.checked,
+    ...(typeof record.reason === 'string' ? { reason: record.reason } : {}),
+    ...(numeric('widthMm') === undefined ? {} : { widthMm: numeric('widthMm') }),
+    ...(numeric('heightMm') === undefined ? {} : { heightMm: numeric('heightMm') }),
+    ...(numeric('gapMm') === undefined ? {} : { gapMm: numeric('gapMm') }),
+    ...(numeric('edgeRailMm') === undefined ? {} : { edgeRailMm: numeric('edgeRailMm') }),
+    ...(numeric('columns') === undefined ? {} : { columns: numeric('columns') }),
+    ...(numeric('rows') === undefined ? {} : { rows: numeric('rows') }),
+    ...(numeric('count') === undefined ? {} : { count: numeric('count') }),
+    ...(numeric('utilization') === undefined
+      ? {}
+      : { utilization: numeric('utilization') }),
+  } as ManufacturingDfmPanel
+}
+
+function readDfmImpedance(value: unknown): ManufacturingDfmImpedance | undefined | null {
+  if (value === undefined) return undefined
+  const record = asRecord(value)
+  if (record === undefined || typeof record.checked !== 'boolean') return null
+  const stackupRaw = asRecord(record.stackup)
+  const stackup =
+    stackupRaw !== undefined &&
+    typeof stackupRaw.dielectricHeightMm === 'number' &&
+    typeof stackupRaw.traceThicknessMm === 'number' &&
+    typeof stackupRaw.dielectricConstant === 'number'
+      ? {
+          dielectricHeightMm: stackupRaw.dielectricHeightMm,
+          traceThicknessMm: stackupRaw.traceThicknessMm,
+          dielectricConstant: stackupRaw.dielectricConstant,
+        }
+      : undefined
+  let rules: ManufacturingDfmImpedanceRule[] | undefined
+  if (record.rules !== undefined) {
+    if (!Array.isArray(record.rules)) return null
+    rules = []
+    for (const item of record.rules) {
+      const rule = asRecord(item)
+      if (
+        rule === undefined ||
+        typeof rule.traceWidthMm !== 'number' ||
+        typeof rule.targetOhm !== 'number' ||
+        typeof rule.toleranceOhm !== 'number' ||
+        typeof rule.computedOhm !== 'number' ||
+        typeof rule.passed !== 'boolean'
+      ) {
+        return null
+      }
+      rules.push({
+        ...(typeof rule.name === 'string' ? { name: rule.name } : {}),
+        ...(typeof rule.net === 'string' ? { net: rule.net } : {}),
+        traceWidthMm: rule.traceWidthMm,
+        targetOhm: rule.targetOhm,
+        toleranceOhm: rule.toleranceOhm,
+        computedOhm: rule.computedOhm,
+        passed: rule.passed,
+      })
+    }
+  }
+  return {
+    checked: record.checked,
+    ...(typeof record.reason === 'string' ? { reason: record.reason } : {}),
+    ...(stackup === undefined ? {} : { stackup }),
+    ...(rules === undefined ? {} : { rules }),
+  }
+}
+
+/** Validate a Thor DFM envelope and flatten it for persistence. */
+export function manufacturingDfmReport(raw: unknown, checkedAt: string): ManufacturingDfmReport {
+  const execution = normalizeManufacturingResult(raw)
+  const details = execution.details
+  const board = readDfmBoard(details.board)
+  const panel = readDfmPanel(details.panel)
+  const impedance = readDfmImpedance(details.impedance)
+  const checks = readDfmCheckList(details.checks)
+  const warnings = readIssueList(details.warnings)
+  if (
+    board === null ||
+    panel === null ||
+    impedance === null ||
+    checks === undefined ||
+    warnings === undefined
+  ) {
+    throw new TypeError('DFM executor returned an invalid details payload.')
+  }
+  return {
+    passed: execution.passed,
+    checkedAt,
+    tool: execution.tool,
+    libraryVersion: execution.libraryVersion,
+    ...(board === undefined ? {} : { board }),
+    ...(panel === undefined ? {} : { panel }),
+    ...(impedance === undefined ? {} : { impedance }),
+    checks,
+    errors: execution.errors,
+    warnings,
+  }
+}
+
 export interface ManufacturingProbe {
   /** Returns the byte size of an existing file, or undefined when missing. */
   stat: (path: string) => number | undefined
@@ -238,6 +493,8 @@ export interface ManufacturingCheckOptions {
   bomErrors?: number
   /** Latest DRC outcome; recorded as a warning, not a package blocker. */
   drcPassed?: boolean
+  /** Optional DFM preflight; failed checks block package readiness. */
+  dfm?: ManufacturingDfmReport
 }
 
 function issue(code: string, message: string): ManufacturingIssue {
@@ -325,6 +582,10 @@ export function checkManufacturing(
       issue('MANUFACTURING_DRC_FAILED', 'The latest DRC report did not pass.'),
     )
   }
+  if (options.dfm !== undefined) {
+    for (const entry of options.dfm.errors) errors.push({ ...entry })
+    for (const entry of options.dfm.warnings) warnings.push({ ...entry })
+  }
   return {
     passed: errors.length === 0,
     checkedAt: options.checkedAt,
@@ -392,6 +653,47 @@ function readCheck(value: unknown): ManufacturingCheckReport | undefined {
 }
 
 /** Read `contract.manufacturing` back; malformed records are ignored. */
+function readDfmReport(value: unknown): ManufacturingDfmReport | undefined {
+  const record = asRecord(value)
+  if (record === undefined) return undefined
+  if (
+    typeof record.passed !== 'boolean' ||
+    typeof record.checkedAt !== 'string' ||
+    typeof record.tool !== 'string' ||
+    typeof record.libraryVersion !== 'string'
+  ) {
+    return undefined
+  }
+  const board = readDfmBoard(record.board)
+  const panel = readDfmPanel(record.panel)
+  const impedance = readDfmImpedance(record.impedance)
+  const checks = readDfmCheckList(record.checks)
+  const errors = readIssueList(record.errors)
+  const warnings = readIssueList(record.warnings)
+  if (
+    board === null ||
+    panel === null ||
+    impedance === null ||
+    checks === undefined ||
+    errors === undefined ||
+    warnings === undefined
+  ) {
+    return undefined
+  }
+  return {
+    passed: record.passed,
+    checkedAt: record.checkedAt,
+    tool: record.tool,
+    libraryVersion: record.libraryVersion,
+    ...(board === undefined ? {} : { board }),
+    ...(panel === undefined ? {} : { panel }),
+    ...(impedance === undefined ? {} : { impedance }),
+    checks,
+    errors,
+    warnings,
+  }
+}
+
 export function readManufacturing(
   contract: Record<string, JsonValue>,
 ): ManufacturingRecord | undefined {
@@ -458,7 +760,72 @@ export function readManufacturing(
       },
     },
     ...(readCheck(raw.check) === undefined ? {} : { check: readCheck(raw.check) }),
+    ...(readDfmReport(raw.dfm) === undefined ? {} : { dfm: readDfmReport(raw.dfm) }),
   }
+}
+
+function dfmValue(report: ManufacturingDfmReport): Record<string, JsonValue> {
+  const value: Record<string, JsonValue> = {
+    passed: report.passed,
+    checkedAt: report.checkedAt,
+    tool: report.tool,
+    libraryVersion: report.libraryVersion,
+    checks: report.checks.map((entry) => ({
+      code: entry.code,
+      passed: entry.passed,
+      detail: entry.detail,
+    })),
+    errors: report.errors.map((entry) => ({ code: entry.code, message: entry.message })),
+    warnings: report.warnings.map((entry) => ({ code: entry.code, message: entry.message })),
+  }
+  if (report.board !== undefined) {
+    value.board = {
+      segments: report.board.segments,
+      closedPrimitives: report.board.closedPrimitives,
+      closed: report.board.closed,
+      widthMm: report.board.widthMm,
+      heightMm: report.board.heightMm,
+      bboxAreaMm2: report.board.bboxAreaMm2,
+      ...(report.board.origin === undefined ? {} : { origin: report.board.origin }),
+    }
+  }
+  if (report.panel !== undefined) {
+    value.panel = {
+      checked: report.panel.checked,
+      ...(report.panel.reason === undefined ? {} : { reason: report.panel.reason }),
+      ...(report.panel.widthMm === undefined ? {} : { widthMm: report.panel.widthMm }),
+      ...(report.panel.heightMm === undefined ? {} : { heightMm: report.panel.heightMm }),
+      ...(report.panel.gapMm === undefined ? {} : { gapMm: report.panel.gapMm }),
+      ...(report.panel.edgeRailMm === undefined
+        ? {}
+        : { edgeRailMm: report.panel.edgeRailMm }),
+      ...(report.panel.usableWidthMm === undefined
+        ? {}
+        : { usableWidthMm: report.panel.usableWidthMm }),
+      ...(report.panel.usableHeightMm === undefined
+        ? {}
+        : { usableHeightMm: report.panel.usableHeightMm }),
+      ...(report.panel.columns === undefined ? {} : { columns: report.panel.columns }),
+      ...(report.panel.rows === undefined ? {} : { rows: report.panel.rows }),
+      ...(report.panel.count === undefined ? {} : { count: report.panel.count }),
+      ...(report.panel.utilization === undefined
+        ? {}
+        : { utilization: report.panel.utilization }),
+    }
+  }
+  if (report.impedance !== undefined) {
+    value.impedance = {
+      checked: report.impedance.checked,
+      ...(report.impedance.reason === undefined ? {} : { reason: report.impedance.reason }),
+      ...(report.impedance.stackup === undefined
+        ? {}
+        : { stackup: { ...report.impedance.stackup } }),
+      ...(report.impedance.rules === undefined
+        ? {}
+        : { rules: report.impedance.rules.map((rule) => ({ ...rule })) }),
+    }
+  }
+  return value
 }
 
 function recordValue(record: ManufacturingRecord): Record<string, JsonValue> {
@@ -502,6 +869,9 @@ function recordValue(record: ManufacturingRecord): Record<string, JsonValue> {
     files,
     totalBytes: record.totalBytes,
   }
+  if (record.dfm !== undefined) {
+    value.dfm = dfmValue(record.dfm)
+  }
   if (record.check !== undefined) {
     value.check = {
       passed: record.check.passed,
@@ -528,4 +898,94 @@ export function manufacturingContractPatch(
   record: ManufacturingRecord,
 ): Record<string, JsonValue> {
   return { manufacturing: recordValue(record) }
+}
+
+function handoffValue(handoff: ManufacturingHandoff): Record<string, JsonValue> {
+  return {
+    generatedAt: handoff.generatedAt,
+    packageGeneratedAt: handoff.packageGeneratedAt,
+    boardPath: handoff.boardPath,
+    quantity: handoff.quantity,
+    transport: handoff.transport,
+    checksumAlgorithm: handoff.checksumAlgorithm,
+    files: handoff.files.map((file) => ({
+      name: file.name,
+      path: file.path,
+      bytes: file.bytes,
+      sha256: file.sha256,
+    })),
+    totals: { files: handoff.totals.files, bytes: handoff.totals.bytes },
+    ...(handoff.panel === undefined ? {} : { panel: handoff.panel }),
+    ...(handoff.impedance === undefined ? {} : { impedance: handoff.impedance }),
+    note: handoff.note,
+  }
+}
+
+/** Contract patch for the local-only board-house handoff manifest. */
+export function manufacturingHandoffPatch(
+  handoff: ManufacturingHandoff,
+): Record<string, JsonValue> {
+  return { manufacturingHandoff: handoffValue(handoff) }
+}
+
+/** Read `contract.manufacturingHandoff`; malformed records are ignored. */
+export function readManufacturingHandoff(
+  contract: Record<string, JsonValue>,
+): ManufacturingHandoff | undefined {
+  const raw = asRecord(contract.manufacturingHandoff)
+  if (raw === undefined) return undefined
+  if (
+    typeof raw.generatedAt !== 'string' ||
+    typeof raw.packageGeneratedAt !== 'string' ||
+    typeof raw.boardPath !== 'string' ||
+    typeof raw.quantity !== 'number' ||
+    raw.transport !== 'local' ||
+    raw.checksumAlgorithm !== 'sha256' ||
+    typeof raw.note !== 'string' ||
+    !Array.isArray(raw.files)
+  ) {
+    return undefined
+  }
+  const totals = asRecord(raw.totals)
+  if (
+    totals === undefined ||
+    typeof totals.files !== 'number' ||
+    typeof totals.bytes !== 'number'
+  ) {
+    return undefined
+  }
+  const files: ManufacturingHandoffFile[] = []
+  for (const entry of raw.files) {
+    const record = asRecord(entry)
+    if (
+      record === undefined ||
+      typeof record.name !== 'string' ||
+      typeof record.path !== 'string' ||
+      typeof record.bytes !== 'number' ||
+      typeof record.sha256 !== 'string'
+    ) {
+      return undefined
+    }
+    files.push({
+      name: record.name,
+      path: record.path,
+      bytes: record.bytes,
+      sha256: record.sha256,
+    })
+  }
+  return {
+    generatedAt: raw.generatedAt,
+    packageGeneratedAt: raw.packageGeneratedAt,
+    boardPath: raw.boardPath,
+    quantity: raw.quantity,
+    transport: 'local',
+    checksumAlgorithm: 'sha256',
+    files,
+    totals: { files: totals.files, bytes: totals.bytes },
+    ...(asRecord(raw.panel) === undefined ? {} : { panel: raw.panel as Record<string, JsonValue> }),
+    ...(asRecord(raw.impedance) === undefined
+      ? {}
+      : { impedance: raw.impedance as Record<string, JsonValue> }),
+    note: raw.note,
+  }
 }

@@ -876,18 +876,104 @@ describe('selection candidates and binding', () => {
           },
         },
       }),
+      runDfm: async () => ({
+        schema_version: 'thor.evidence.v1',
+        passed: true,
+        tool: 'thor_check_dfm',
+        library_version: 'hermod-thor-dfm@0.1.0',
+        errors: [],
+        evidence: [{ kind: 'board', detail: '20 x 20 mm' }],
+        details: {
+          board: {
+            segments: 4,
+            closedPrimitives: 1,
+            closed: true,
+            widthMm: 20,
+            heightMm: 20,
+            bboxAreaMm2: 400,
+          },
+          panel: {
+            checked: true,
+            widthMm: 100,
+            heightMm: 100,
+            columns: 4,
+            rows: 4,
+            count: 16,
+            utilization: 0.64,
+          },
+          impedance: {
+            checked: true,
+            stackup: {
+              dielectricHeightMm: 0.2,
+              traceThicknessMm: 0.035,
+              dielectricConstant: 4.3,
+            },
+            rules: [
+              {
+                traceWidthMm: 0.3,
+                targetOhm: 50,
+                toleranceOhm: 5,
+                computedOhm: 53.5,
+                passed: true,
+              },
+            ],
+          },
+          checks: [{ code: 'EDGE_CUTS', passed: true, detail: '4 segments' }],
+          warnings: [],
+        },
+      }),
     })
     const canvas = store.open({ stage: 'mechanical' })
-    const withBoard = store.revise(canvas.id, { boardPath })
+    const withBoard = store.revise(canvas.id, {
+      boardPath,
+      manufacturingPanel: { widthMm: 100, heightMm: 100 },
+      manufacturingImpedance: {
+        stackup: {
+          dielectricHeightMm: 0.2,
+          traceThicknessMm: 0.035,
+          dielectricConstant: 4.3,
+        },
+        rules: [{ traceWidthMm: 0.3, targetOhm: 50 }],
+      },
+    })
     const generated = await service.generateManufacturing(canvas.id)
     expect(generated.check.passed).toBe(true)
     expect(generated.check.totals).toMatchObject({ gerber: 2, drill: 1, positionRows: 1 })
     expect(generated.record.boardPath).toBe(boardPath)
+    expect(generated.record.dfm).toMatchObject({
+      passed: true,
+      panel: { checked: true, count: 16 },
+    })
+    expect(generated.check.warnings.map((entry) => entry.code)).not.toContain(
+      'MANUFACTURING_DFM_UNAVAILABLE',
+    )
     expect(generated.snapshot.revision).toBe(withBoard.snapshot.revision + 1)
     expect(generated.snapshot.state).toBe('Draft')
     expect(generated.snapshot.contract.manufacturing).toMatchObject({
       boardPath,
       totalBytes: 28,
+    })
+
+    const handoff = await service.manufacturingHandoff(
+      canvas.id,
+      generated.snapshot.revision,
+    )
+    expect(handoff.handoff).toMatchObject({
+      transport: 'local',
+      checksumAlgorithm: 'sha256',
+      quantity: 5,
+    })
+    expect(handoff.handoff.files.map((file) => file.name)).toEqual([
+      'board.kicad_pcb',
+      'board-F_Cu.gtl',
+      'board-Edge_Cuts.gm1',
+      'board.drl',
+      'position.csv',
+    ])
+    expect(handoff.handoff.files.every((file) => file.sha256.length === 64)).toBe(true)
+    expect(handoff.snapshot.contract.manufacturingHandoff).toMatchObject({
+      transport: 'local',
+      totals: { files: 5 },
     })
 
     rmSync(gerber)
@@ -903,7 +989,10 @@ describe('selection candidates and binding', () => {
       )
     }
     const afterCheck = store.get(canvas.id)
-    expect(afterCheck.revision).toBe(generated.snapshot.revision + 1)
+    expect(afterCheck.revision).toBe(handoff.snapshot.revision + 1)
+    await expect(service.manufacturingHandoff(canvas.id)).rejects.toMatchObject({
+      code: 'CANVAS_MANUFACTURING_NOT_READY',
+    })
   })
 
   it('rejects manufacturing generation without a board or a passing exporter', async () => {

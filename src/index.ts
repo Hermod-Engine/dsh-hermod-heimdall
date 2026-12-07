@@ -123,7 +123,9 @@ export type {
   CanvasDrawingOutcome,
   CanvasDrawingPreview,
   CanvasDrawingRunner,
+  CanvasDfmRunner,
   CanvasManufacturingCheckOutcome,
+  CanvasManufacturingHandoffOutcome,
   CanvasManufacturingOutcome,
   CanvasManufacturingRunner,
   CanvasGateOutcome,
@@ -243,16 +245,27 @@ export {
   MANUFACTURING_LIBRARY_VERSION,
   checkManufacturing,
   manufacturingContractPatch,
+  manufacturingDfmReport,
+  manufacturingHandoffPatch,
   manufacturingRecord,
   normalizeManufacturingResult,
   readManufacturing,
+  readManufacturingHandoff,
 } from './manufacturing.js'
 export type {
   ManufacturingCheckOptions,
   ManufacturingCheckReport,
+  ManufacturingDfmBoard,
+  ManufacturingDfmCheck,
+  ManufacturingDfmImpedance,
+  ManufacturingDfmImpedanceRule,
+  ManufacturingDfmPanel,
+  ManufacturingDfmReport,
   ManufacturingExecution,
   ManufacturingFile,
   ManufacturingFiles,
+  ManufacturingHandoff,
+  ManufacturingHandoffFile,
   ManufacturingIssue,
   ManufacturingPosition,
   ManufacturingProbe,
@@ -513,6 +526,22 @@ export function apply(ctx: Context, config: Config): void {
       }
       return await service.exportManufacturing(
         { projectPath: input.projectPath },
+        input.signal ?? noSignal,
+      )
+    },
+    runDfm: async (input) => {
+      const service = ctx.get(ELECTRICAL_SERVICE) as
+        | Partial<ElectricalServiceLike>
+        | undefined
+      if (service === undefined || typeof service.checkDfm !== 'function') {
+        throw new Error('hermodElectrical.checkDfm is not available (Thor too old or missing).')
+      }
+      return await service.checkDfm(
+        {
+          projectPath: input.projectPath,
+          ...(input.panel === undefined ? {} : { panel: input.panel }),
+          ...(input.impedance === undefined ? {} : { impedance: input.impedance }),
+        },
         input.signal ?? noSignal,
       )
     },

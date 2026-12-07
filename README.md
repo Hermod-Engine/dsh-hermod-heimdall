@@ -2,13 +2,14 @@
 
 Hermod 的编排与门禁插件：维护设计阶段状态机、校验阶段契约、生成 CCS 决策节点，并维护画布状态。它不包含任何电子或机械设计逻辑。
 
-## 当前状态（Milestone 19-C：制造包与就绪门禁）
+## 当前状态（Milestone 19-D：DFM 与交付清单）
 
 - DSH/Cordis 插件骨架：`name = 'hermod-heimdall'`，`inject = ['tools']`
 - 6 个工具：`hermod_advance_stage`、`hermod_check_cross_domain`、`hermod_get_canvas`、`hermod_resolve_decision`、`hermod_resolve_canvas`、`hermod_revise_proposal`
 - 跨域一致性门禁（M19-A）：`cross_domain` 阶段在契约字段齐全后，对设计树的 `provides` / `interface` / `depends` 显式连接做确定性检查——端口方向、端口类型、电源轨电压（源 `voltageOut` 对目标 `voltageMin`/`voltageMax`，0.05 V 容差）、数据协议（特定端口与选型 `interfaces` 必须同时支持），并把契约 `powerBudget` 峰值电流与已绑定电源的最大 `currentMax` 对照。冲突生成 CCS 决策节点（`interfaces.<edgeId>`）与 `Critical` 热点，阻断阶段推进；无选型快照或缺少端口时只记录“未检查”，不猜测。检查不解析自然语言、不访问网络。
 - 固件引脚一致性（M19-A2）：`hermod.firmware.json` 新增可选 `mcuRef` 与 `pins[]{pin,net,function?}`；`firmware.check` 在声明 `pins[]` 时读取契约 `schematicPath`，调用 Thor 原理图导出的 `pins[]`，按 `mcuRef` 过滤 MCU 引脚并逐条比对网络。错误码 `FIRMWARE_MCU_MISSING`/`FIRMWARE_PIN_DUPLICATE`/`FIRMWARE_PIN_MISSING`/`FIRMWARE_PIN_NET_MISMATCH`/`FIRMWARE_SCHEMATIC_MISSING`/`FIRMWARE_SCHEMATIC_UNAVAILABLE`；结果带 `pinCheck{mcuRef,declared,matched,mismatched,missing,unused}`。只做确定性比对，不执行构建。
 - 模拟供应商报价（M19-B1）：`quotes.refresh` 对已绑定主选型调用 Mimir 的供应商适配器（当前为确定性模拟器），把报价写入 `DesignSelection.offers`，由既有 BOM 规则重算库存/MOQ/交期风险。支持 `normal`/`shortage`/`price-spike`/`long-lead`/`no-offer` 场景；适配器缺失返回 `CANVAS_QUOTES_UNAVAILABLE`，非法载荷或调用失败同样结构化返回且不写 revision。真实立创 API 适配器待凭证配置后替换，协议不变。
+- DFM 与交付清单（M19-D）：`manufacturing.generate`/`manufacturing.check` 会调用 Thor `checkDfm` 解析板框与可选拼板/阻抗规格，把 `dfm{board,panel,impedance,checks,errors,warnings}` 写入制造包记录；DFM 失败通过 `check.errors` 阻断就绪。`manufacturing.handoff` 仅在就绪时生成带 SHA-256 的本地交付清单（板文件 + Gerber + 钻孔 + 坐标），`transport:'local'`，**不做任何网络上传**。缺源/执行器失败仍结构化返回；交付清单未就绪返回 `CANVAS_MANUFACTURING_NOT_READY`。
 - 制造包与就绪门禁（M19-C）：`manufacturing.generate` 从契约 `boardPath` 调用 Thor `exportManufacturing` 生成 Gerber/钻孔/贴片坐标，把文件索引写入 `contract.manufacturing` 并经 CAS 打回 `Draft`；`manufacturing.check` 重新核对磁盘文件、Edge.Cuts、钻孔与坐标行数。缺源返回 `CANVAS_MANUFACTURING_SOURCE_MISSING`，执行器缺失/失败返回 `CANVAS_MANUFACTURING_UNAVAILABLE`/`CANVAS_MANUFACTURING_FAILED`，均不改 revision。BOM 缺口与 DRC 失败只作为 warning，不替代既有设计门禁。
 - 画布持久化当前契约：决策解答可把 `fieldValue` 写回契约，后续门禁可省略 `contract` 直接校验画布
 - CCS 下游影响预览：决策选项携带 `thor` / `magni` 将触发的校验项
@@ -149,7 +150,7 @@ Heimdall 通过 `ctx.provide('hermodCanvas', ...)` 暴露 `HermodCanvasService`�
 
 - 鉴权复用 `ctx.connection.admit()`：浏览器必须持有登录 token 交换出的 Cookie，未认证请求在进入画布逻辑前返回 401/403。
 - 协议是 DSH 的 JSON-RPC 信封：`{type:'client-request', rpcId, method, payload}` → `{type:'server-response', rpcId, result}`。
-- 端点（客户端 Method 前缀 `canvas.`）：`list`、`get`、`diagnostics`、`open`、`selection.alternate.promote`、`bom.export`、`tree.propose`、`tree.move`、`tree.connect`、`tree.disconnect`、`tree.card.status`、`tree.card.selection-type`、`selection.types`、`selection.candidates`、`selection.bind`、`selection.alternate`、`selection.alternate.remove`、`selection.lock`、`selection.constraints`、`bom.aggregate`、`bom.completeness`、`quotes.refresh`、`manufacturing.generate`、`manufacturing.check`、`debug.cases`、`debug.report`、`debug.confirm`、`debug.resolve`、`debug.upgrades`、`debug.apply-upgrades`、`revise`、`answer`、`assign`、`remove`、`hotspot`、`impact`、`gate`、`mesh`、`schematic`、`workspace`、`drawings.generate`、`drawings.preview`、`firmware.check`。
+- 端点（客户端 Method 前缀 `canvas.`）：`list`、`get`、`diagnostics`、`open`、`selection.alternate.promote`、`bom.export`、`tree.propose`、`tree.move`、`tree.connect`、`tree.disconnect`、`tree.card.status`、`tree.card.selection-type`、`selection.types`、`selection.candidates`、`selection.bind`、`selection.alternate`、`selection.alternate.remove`、`selection.lock`、`selection.constraints`、`bom.aggregate`、`bom.completeness`、`quotes.refresh`、`manufacturing.generate`、`manufacturing.check`、`manufacturing.handoff`、`debug.cases`、`debug.report`、`debug.confirm`、`debug.resolve`、`debug.upgrades`、`debug.apply-upgrades`、`revise`、`answer`、`assign`、`remove`、`hotspot`、`impact`、`gate`、`mesh`、`schematic`、`workspace`、`drawings.generate`、`drawings.preview`、`firmware.check`。
 - `list` 每项附带确定性 `title`（契约 `requirement.name` → 设计树根卡标题 → 画布 ID），供画布切换器显示；`get` 返回持久化的 `history` 生命周期时间线。
 - `tree.propose({canvasId,proposal?,expectedRevision?})` 生成或重建设计树并返回带 `tree` 的最新快照；结构性错误返回 `CANVAS_TREE_INVALID`。
 - `tree.move({canvasId,cardId,parentId,index?})`、`tree.connect({canvasId,from,to,kind,fromPort?,toPort?,label?})`、`tree.disconnect({canvasId,edgeId})`、`tree.card.status({canvasId,cardId,status})`、`tree.card.selection-type(...)` 都支持 `expectedRevision`，写回后 `revision + 1` 并打回 `Draft`。
@@ -163,6 +164,7 @@ Heimdall 通过 `ctx.provide('hermodCanvas', ...)` 暴露 `HermodCanvasService`�
 - 采购导出（M18-A）：`bom.export({canvasId})` 返回确定性 CSV（`filename`/`rowCount`/`bytes`/`csv`），列为 MPN、厂商、数量、引用卡片、来源、报价、锁定、风险、约束问题与替代料；BOM 行新增 `alternates[]`，按主选型聚合每张卡注册的替代料。导出不写 revision、不访问网络。
 - 替代料晋升（M18-A）：`selection.alternate.promote({canvasId,cardId,mpn})` 先通过 Mimir 重新取候选并校验当前卡片硬约束，再替换主选型；被替换的原主选型自动回到 `alternates[]`（`reason: 原主选型`）。主选型锁定时拒绝晋升，需先 `selection.lock({locked:false})`；候选详情缺失或约束不满足返回 `CANVAS_SELECTION_INVALID`，Mimir 缺失返回 `CANVAS_SELECTION_UNAVAILABLE`。新主选型按 `selectionFromCandidate` 写入属性/端口快照并锁定。
 - 模拟报价刷新（M19-B1）：`quotes.refresh({canvasId,cardId?,scenario?,expectedRevision?})` 对待报价主选型逐项调用 `CanvasQuoteRunner`（由 `index.ts` 接到 Mimir `quoteComponent`），返回 `{snapshot,supplier,scenario,retrievedAt,quotes[{cardId,mpn,quantity,offers}]}` 并写入 `selection.offers`；一次调用可通过 `cardId` 限定单卡，省略时刷新全部已绑定选型。适配器缺失、返回非结构化载荷或调用抛错均返回 `CANVAS_QUOTES_UNAVAILABLE`，不更新树；空选型返回 `CANVAS_SELECTION_INVALID`。场景由适配器校验（模拟器：`normal`/`shortage`/`price-spike`/`long-lead`/`no-offer`），Heimdall 不解释报价语义。
+- DFM 预检（M19-D）：契约可选 `manufacturingPanel{widthMm,heightMm,gapMm,edgeRailMm,minEdgeRailMm,minPanels}` 与 `manufacturingImpedance{stackup,rules}` 传给 Thor `checkDfm`；结果中的 `board{segments,closed,widthMm,heightMm}`、`panel{columns,rows,count,utilization}`、`impedance{rules[].computedOhm}` 与 checks/warnings 写入 `contract.manufacturing.dfm`。DFM 错误（`EDGE_CUTS_OPEN`、`PANEL_FIT_FAILED`、`IMPEDANCE_OUT_OF_TOLERANCE` 等）并入就绪检查 errors；Thor 未提供 `checkDfm` 时只加 `MANUFACTURING_DFM_UNAVAILABLE` warning。`manufacturing.handoff({canvasId,expectedRevision?})` 读取已就绪制造包，对板文件、全部 Gerber、钻孔与坐标文件计算 SHA-256，写入 `contract.manufacturingHandoff`（`transport:'local'`、数量取 `manufacturingOrder.quantity`，默认 5）；不访问网络，未就绪返回 `CANVAS_MANUFACTURING_NOT_READY`。
 - 制造包（M19-C）：`manufacturing.generate({canvasId,expectedRevision?})` 要求契约 `boardPath`，调用 `CanvasManufacturingRunner`（由 `index.ts` 接到 Thor `exportManufacturing`），把 `{generatedAt,boardPath,tool,libraryVersion,files{gerber,drill,position},totalBytes}` 与 `check{passed,errors,warnings,totals}` 写入 `contract.manufacturing`，CAS 打回 `Draft` 并发出 `revised` 事件。`manufacturing.check` 读取已记录索引，用 `statSync` 核对每个文件、板源、Edge.Cuts、钻孔与坐标行数后重新写回检查结果。错误码 `CANVAS_MANUFACTURING_SOURCE_MISSING`/`CANVAS_MANUFACTURING_UNAVAILABLE`/`CANVAS_MANUFACTURING_FAILED`/`CANVAS_MANUFACTURING_MISSING`；BOM 完整性错误与最近 DRC 失败只生成 `MANUFACTURING_BOM_INCOMPLETE`/`MANUFACTURING_DRC_FAILED` warning。
 - `gate({canvasId,stage,contract?})` 与 `hermod_advance_stage` 共用 `runStageGate`：执行契约门禁与 Thor/Magni 证据检查，把最新报告写入 `canvas.gateReports`（每阶段保留一条），并返回 `{result,canvas,report}`。
 - `mesh({canvasId,stepPath?,parts?,tolerance?,maxTriangles?})` 从契约 `stepPath` 或 `parts` 读取 STEP，调用 Magni 的 `exportMesh` 细分真实 BRep 几何，返回扁平顶点/索引/包围盒与逐部件偏移；Magni 缺失或网格导出失败返回 `CANVAS_MESH_UNAVAILABLE`。
@@ -291,7 +293,7 @@ pnpm test
 pnpm build
 ```
 
-测试覆盖：状态机、契约写回、决策解答、接受/拒绝、重复门禁去重、下游预览、Mimir 推荐写回、事件发布、真实 `defineTool` 执行链路，以及制造包归一化/就绪检查/文件丢失与执行器失败分支（139 个测试）。
+测试覆盖：状态机、契约写回、决策解答、接受/拒绝、重复门禁去重、下游预览、Mimir 推荐写回、事件发布、真实 `defineTool` 执行链路，以及制造包归一化/就绪检查/文件丢失、DFM 归一化/失败阻断、交付清单校验和与执行器失败分支（141 个测试）。
 
 ## 本地挂载到 DSH
 

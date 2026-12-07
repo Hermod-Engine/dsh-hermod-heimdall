@@ -162,6 +162,11 @@ export interface ElectricalServiceLike {
     request: { projectPath: string; outputDir?: string; layers?: string },
     signal: AbortSignal,
   ): Promise<unknown>
+  /** Optional: run the deterministic DFM preflight (panelization, impedance). */
+  checkDfm?(
+    request: { projectPath: string; panel?: unknown; impedance?: unknown },
+    signal: AbortSignal,
+  ): Promise<unknown>
 }
 
 export interface MechanicalServiceLike {
