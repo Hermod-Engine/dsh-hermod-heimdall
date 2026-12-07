@@ -976,6 +976,52 @@ describe('selection candidates and binding', () => {
       totals: { files: 5 },
     })
 
+    await expect(service.manufacturingOrder(canvas.id)).rejects.toMatchObject({
+      code: 'CANVAS_MANUFACTURING_NOT_READY',
+    })
+
+    const quote = await service.manufacturingQuote(
+      canvas.id,
+      { quantity: 100, scenario: 'express' },
+      handoff.snapshot.revision,
+    )
+    expect(quote.quote).toMatchObject({
+      supplier: 'SIMULATED_BOARD_HOUSE',
+      scenario: 'express',
+      currency: 'CNY',
+      quantity: 100,
+      panelCount: 16,
+      boardWidthMm: 20,
+      boardHeightMm: 20,
+    })
+    expect(quote.quote.totalPrice).toBeGreaterThan(quote.quote.unitPrice)
+    expect(quote.snapshot.revision).toBe(handoff.snapshot.revision + 1)
+    expect(quote.snapshot.state).toBe('Draft')
+    expect(quote.snapshot.contract.manufacturingQuote).toMatchObject({
+      scenario: 'express',
+      quantity: 100,
+    })
+
+    await expect(
+      service.manufacturingQuote(canvas.id, { scenario: 'overnight' }),
+    ).rejects.toMatchObject({ code: 'CANVAS_INVALID_INPUT' })
+    expect(store.get(canvas.id).revision).toBe(quote.snapshot.revision)
+
+    const ordered = await service.manufacturingOrder(canvas.id, quote.snapshot.revision)
+    expect(ordered.order).toMatchObject({
+      supplier: 'SIMULATED_BOARD_HOUSE',
+      status: 'simulated',
+      quantity: 100,
+      currency: 'CNY',
+    })
+    expect(ordered.order.orderId).toMatch(/^SIM-[0-9A-F]{8}$/)
+    expect(ordered.order.packageSha256).toHaveLength(64)
+    expect(ordered.snapshot.revision).toBe(quote.snapshot.revision + 1)
+    expect(ordered.snapshot.contract.manufacturingOrderReceipt).toMatchObject({
+      orderId: ordered.order.orderId,
+      status: 'simulated',
+    })
+
     rmSync(gerber)
     const dispatched = await dispatchCanvas(service, 'manufacturing.check', {
       canvasId: canvas.id,
@@ -989,7 +1035,7 @@ describe('selection candidates and binding', () => {
       )
     }
     const afterCheck = store.get(canvas.id)
-    expect(afterCheck.revision).toBe(handoff.snapshot.revision + 1)
+    expect(afterCheck.revision).toBe(ordered.snapshot.revision + 1)
     await expect(service.manufacturingHandoff(canvas.id)).rejects.toMatchObject({
       code: 'CANVAS_MANUFACTURING_NOT_READY',
     })

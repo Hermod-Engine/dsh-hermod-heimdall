@@ -124,6 +124,8 @@ export type {
   CanvasDrawingPreview,
   CanvasDrawingRunner,
   CanvasDfmRunner,
+  CanvasBoardHouseOrderOutcome,
+  CanvasBoardHouseQuoteOutcome,
   CanvasManufacturingCheckOutcome,
   CanvasManufacturingHandoffOutcome,
   CanvasManufacturingOutcome,
@@ -252,6 +254,26 @@ export {
   readManufacturing,
   readManufacturingHandoff,
 } from './manufacturing.js'
+export {
+  BOARD_HOUSE_LIBRARY_VERSION,
+  BOARD_HOUSE_SCENARIOS,
+  BoardHouseError,
+  SIMULATED_BOARD_HOUSE,
+  SimulatedBoardHouse,
+  boardHouseOrderPatch,
+  boardHouseQuotePatch,
+  isBoardHouseScenario,
+  readBoardHouseQuote,
+} from './board-house.js'
+export type {
+  BoardHouseAdapter,
+  BoardHouseOrder,
+  BoardHouseOrderRequest,
+  BoardHouseQuote,
+  BoardHouseQuoteRequest,
+  BoardHouseScenario,
+  SimulatedBoardHouseOptions,
+} from './board-house.js'
 export type {
   ManufacturingCheckOptions,
   ManufacturingCheckReport,

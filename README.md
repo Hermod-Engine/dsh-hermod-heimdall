@@ -2,7 +2,7 @@
 
 Hermod 的编排与门禁插件：维护设计阶段状态机、校验阶段契约、生成 CCS 决策节点，并维护画布状态。它不包含任何电子或机械设计逻辑。
 
-## 当前状态（Milestone 19-D：DFM 与交付清单）
+## 当前状态（Milestone 19-E：模拟板厂报价与下单）
 
 - DSH/Cordis 插件骨架：`name = 'hermod-heimdall'`，`inject = ['tools']`
 - 6 个工具：`hermod_advance_stage`、`hermod_check_cross_domain`、`hermod_get_canvas`、`hermod_resolve_decision`、`hermod_resolve_canvas`、`hermod_revise_proposal`
@@ -10,6 +10,7 @@ Hermod 的编排与门禁插件：维护设计阶段状态机、校验阶段契�
 - 固件引脚一致性（M19-A2）：`hermod.firmware.json` 新增可选 `mcuRef` 与 `pins[]{pin,net,function?}`；`firmware.check` 在声明 `pins[]` 时读取契约 `schematicPath`，调用 Thor 原理图导出的 `pins[]`，按 `mcuRef` 过滤 MCU 引脚并逐条比对网络。错误码 `FIRMWARE_MCU_MISSING`/`FIRMWARE_PIN_DUPLICATE`/`FIRMWARE_PIN_MISSING`/`FIRMWARE_PIN_NET_MISMATCH`/`FIRMWARE_SCHEMATIC_MISSING`/`FIRMWARE_SCHEMATIC_UNAVAILABLE`；结果带 `pinCheck{mcuRef,declared,matched,mismatched,missing,unused}`。只做确定性比对，不执行构建。
 - 模拟供应商报价（M19-B1）：`quotes.refresh` 对已绑定主选型调用 Mimir 的供应商适配器（当前为确定性模拟器），把报价写入 `DesignSelection.offers`，由既有 BOM 规则重算库存/MOQ/交期风险。支持 `normal`/`shortage`/`price-spike`/`long-lead`/`no-offer` 场景；适配器缺失返回 `CANVAS_QUOTES_UNAVAILABLE`，非法载荷或调用失败同样结构化返回且不写 revision。真实立创 API 适配器待凭证配置后替换，协议不变。
 - DFM 与交付清单（M19-D）：`manufacturing.generate`/`manufacturing.check` 会调用 Thor `checkDfm` 解析板框与可选拼板/阻抗规格，把 `dfm{board,panel,impedance,checks,errors,warnings}` 写入制造包记录；DFM 失败通过 `check.errors` 阻断就绪。`manufacturing.handoff` 仅在就绪时生成带 SHA-256 的本地交付清单（板文件 + Gerber + 钻孔 + 坐标），`transport:'local'`，**不做任何网络上传**。缺源/执行器失败仍结构化返回；交付清单未就绪返回 `CANVAS_MANUFACTURING_NOT_READY`。
+- 模拟板厂（M19-E）：`src/board-house.ts` 定义可替换的 `BoardHouseAdapter`，默认实现 `SimulatedBoardHouse` 按板框尺寸、层数、数量与 `normal`/`express`/`economy` 场景确定性生成单价、合计、拼板数与交期，`libraryVersion = hermod-board-house@0.1.0`。`manufacturing.quote({canvasId,quantity?,scenario?,expectedRevision?})` 读取 DFM 板框并写入 `contract.manufacturingQuote`；`manufacturing.order({canvasId,expectedRevision?})` 要求就绪制造包、交付清单与已保存报价，对交付清单文件校验和计算组合 SHA-256 后生成模拟回执并写入 `contract.manufacturingOrderReceipt`。两者均 CAS 打回 `Draft` 并发出 `revised` 事件；未就绪返回 `CANVAS_MANUFACTURING_NOT_READY`，适配器缺失/失败返回 `CANVAS_BOARD_HOUSE_UNAVAILABLE`。**不联网、不产生真实订单、不上传任何文件**；真实板厂适配器需凭证与显式授权后接入，接口保持不变。
 - 制造包与就绪门禁（M19-C）：`manufacturing.generate` 从契约 `boardPath` 调用 Thor `exportManufacturing` 生成 Gerber/钻孔/贴片坐标，把文件索引写入 `contract.manufacturing` 并经 CAS 打回 `Draft`；`manufacturing.check` 重新核对磁盘文件、Edge.Cuts、钻孔与坐标行数。缺源返回 `CANVAS_MANUFACTURING_SOURCE_MISSING`，执行器缺失/失败返回 `CANVAS_MANUFACTURING_UNAVAILABLE`/`CANVAS_MANUFACTURING_FAILED`，均不改 revision。BOM 缺口与 DRC 失败只作为 warning，不替代既有设计门禁。
 - 画布持久化当前契约：决策解答可把 `fieldValue` 写回契约，后续门禁可省略 `contract` 直接校验画布
 - CCS 下游影响预览：决策选项携带 `thor` / `magni` 将触发的校验项
@@ -165,6 +166,7 @@ Heimdall 通过 `ctx.provide('hermodCanvas', ...)` 暴露 `HermodCanvasService`�
 - 替代料晋升（M18-A）：`selection.alternate.promote({canvasId,cardId,mpn})` 先通过 Mimir 重新取候选并校验当前卡片硬约束，再替换主选型；被替换的原主选型自动回到 `alternates[]`（`reason: 原主选型`）。主选型锁定时拒绝晋升，需先 `selection.lock({locked:false})`；候选详情缺失或约束不满足返回 `CANVAS_SELECTION_INVALID`，Mimir 缺失返回 `CANVAS_SELECTION_UNAVAILABLE`。新主选型按 `selectionFromCandidate` 写入属性/端口快照并锁定。
 - 模拟报价刷新（M19-B1）：`quotes.refresh({canvasId,cardId?,scenario?,expectedRevision?})` 对待报价主选型逐项调用 `CanvasQuoteRunner`（由 `index.ts` 接到 Mimir `quoteComponent`），返回 `{snapshot,supplier,scenario,retrievedAt,quotes[{cardId,mpn,quantity,offers}]}` 并写入 `selection.offers`；一次调用可通过 `cardId` 限定单卡，省略时刷新全部已绑定选型。适配器缺失、返回非结构化载荷或调用抛错均返回 `CANVAS_QUOTES_UNAVAILABLE`，不更新树；空选型返回 `CANVAS_SELECTION_INVALID`。场景由适配器校验（模拟器：`normal`/`shortage`/`price-spike`/`long-lead`/`no-offer`），Heimdall 不解释报价语义。
 - DFM 预检（M19-D）：契约可选 `manufacturingPanel{widthMm,heightMm,gapMm,edgeRailMm,minEdgeRailMm,minPanels}` 与 `manufacturingImpedance{stackup,rules}` 传给 Thor `checkDfm`；结果中的 `board{segments,closed,widthMm,heightMm}`、`panel{columns,rows,count,utilization}`、`impedance{rules[].computedOhm}` 与 checks/warnings 写入 `contract.manufacturing.dfm`。DFM 错误（`EDGE_CUTS_OPEN`、`PANEL_FIT_FAILED`、`IMPEDANCE_OUT_OF_TOLERANCE` 等）并入就绪检查 errors；Thor 未提供 `checkDfm` 时只加 `MANUFACTURING_DFM_UNAVAILABLE` warning。`manufacturing.handoff({canvasId,expectedRevision?})` 读取已就绪制造包，对板文件、全部 Gerber、钻孔与坐标文件计算 SHA-256，写入 `contract.manufacturingHandoff`（`transport:'local'`、数量取 `manufacturingOrder.quantity`，默认 5）；不访问网络，未就绪返回 `CANVAS_MANUFACTURING_NOT_READY`。
+- 模拟板厂（M19-E）：`manufacturing.quote({canvasId,quantity?,scenario?,expectedRevision?})` 使用制造包 DFM 板框（缺板框返回 `CANVAS_MANUFACTURING_NOT_READY`）与契约 `manufacturingOrder{quantity,layers}` 的选项调用板厂适配器，返回 `{quote,snapshot}` 并把报价内容写入 `contract.manufacturingQuote`；`scenario` 支持 `normal|express|economy`，非法值返回 `CANVAS_INVALID_INPUT`。`manufacturing.order({canvasId,expectedRevision?})` 先核对 `manufacturing.check.passed`、`contract.manufacturingHandoff` 与 `contract.manufacturingQuote`，再以交付清单各文件 SHA-256 的组合散列作为包指纹调用 `placeOrder`，返回 `{order,snapshot}` 并写入 `contract.manufacturingOrderReceipt`。订单状态固定 `simulated`，不发网络请求；未就绪返回 `CANVAS_MANUFACTURING_NOT_READY`，适配器抛错返回 `CANVAS_BOARD_HOUSE_UNAVAILABLE`，均不改 revision。适配器可通过 `CanvasServiceOptions.boardHouse` 注入替换。
 - 制造包（M19-C）：`manufacturing.generate({canvasId,expectedRevision?})` 要求契约 `boardPath`，调用 `CanvasManufacturingRunner`（由 `index.ts` 接到 Thor `exportManufacturing`），把 `{generatedAt,boardPath,tool,libraryVersion,files{gerber,drill,position},totalBytes}` 与 `check{passed,errors,warnings,totals}` 写入 `contract.manufacturing`，CAS 打回 `Draft` 并发出 `revised` 事件。`manufacturing.check` 读取已记录索引，用 `statSync` 核对每个文件、板源、Edge.Cuts、钻孔与坐标行数后重新写回检查结果。错误码 `CANVAS_MANUFACTURING_SOURCE_MISSING`/`CANVAS_MANUFACTURING_UNAVAILABLE`/`CANVAS_MANUFACTURING_FAILED`/`CANVAS_MANUFACTURING_MISSING`；BOM 完整性错误与最近 DRC 失败只生成 `MANUFACTURING_BOM_INCOMPLETE`/`MANUFACTURING_DRC_FAILED` warning。
 - `gate({canvasId,stage,contract?})` 与 `hermod_advance_stage` 共用 `runStageGate`：执行契约门禁与 Thor/Magni 证据检查，把最新报告写入 `canvas.gateReports`（每阶段保留一条），并返回 `{result,canvas,report}`。
 - `mesh({canvasId,stepPath?,parts?,tolerance?,maxTriangles?})` 从契约 `stepPath` 或 `parts` 读取 STEP，调用 Magni 的 `exportMesh` 细分真实 BRep 几何，返回扁平顶点/索引/包围盒与逐部件偏移；Magni 缺失或网格导出失败返回 `CANVAS_MESH_UNAVAILABLE`。
@@ -293,7 +295,7 @@ pnpm test
 pnpm build
 ```
 
-测试覆盖：状态机、契约写回、决策解答、接受/拒绝、重复门禁去重、下游预览、Mimir 推荐写回、事件发布、真实 `defineTool` 执行链路，以及制造包归一化/就绪检查/文件丢失、DFM 归一化/失败阻断、交付清单校验和与执行器失败分支（141 个测试）。
+测试覆盖：状态机、契约写回、决策解答、接受/拒绝、重复门禁去重、下游预览、Mimir 推荐写回、事件发布、真实 `defineTool` 执行链路，以及制造包归一化/就绪检查/文件丢失、DFM 归一化/失败阻断、交付清单校验和、模拟板厂报价确定性/场景/非法输入、模拟下单与回执持久化、未就绪与适配器失败分支（146 个测试）。
 
 ## 本地挂载到 DSH
 

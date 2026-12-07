@@ -49,6 +49,16 @@ import {
 } from './drawings.js'
 import type { HermodCanvasEvent, CanvasEventAction } from './events.js'
 import {
+  SimulatedBoardHouse,
+  boardHouseOrderPatch,
+  boardHouseQuotePatch,
+  isBoardHouseScenario,
+  readBoardHouseQuote,
+  type BoardHouseAdapter,
+  type BoardHouseOrder,
+  type BoardHouseQuote,
+} from './board-house.js'
+import {
   MANUFACTURING_LIBRARY_VERSION,
   checkManufacturing,
   manufacturingContractPatch,
@@ -57,6 +67,7 @@ import {
   manufacturingRecord,
   normalizeManufacturingResult,
   readManufacturing,
+  readManufacturingHandoff,
   type ManufacturingCheckReport,
   type ManufacturingDfmReport,
   type ManufacturingHandoff,
@@ -391,6 +402,18 @@ export interface CanvasManufacturingOutcome {
 /** Result of building a local-only board-house handoff manifest. */
 export interface CanvasManufacturingHandoffOutcome {
   handoff: ManufacturingHandoff
+  snapshot: CanvasSnapshot
+}
+
+/** Simulated board-house quote written to `contract.manufacturingQuote`. */
+export interface CanvasBoardHouseQuoteOutcome {
+  quote: BoardHouseQuote
+  snapshot: CanvasSnapshot
+}
+
+/** Simulated board-house order receipt written to the contract. */
+export interface CanvasBoardHouseOrderOutcome {
+  order: BoardHouseOrder
   snapshot: CanvasSnapshot
 }
 
@@ -898,6 +921,17 @@ export interface CanvasService {
     canvasId: string,
     expectedRevision?: number,
   ): Promise<CanvasManufacturingHandoffOutcome>
+  /** Quote the package through the board-house adapter (simulated by default). */
+  manufacturingQuote(
+    canvasId: string,
+    input: { quantity?: number; scenario?: string },
+    expectedRevision?: number,
+  ): Promise<CanvasBoardHouseQuoteOutcome>
+  /** Place a simulated order for a ready, handed-off package; never uploads. */
+  manufacturingOrder(
+    canvasId: string,
+    expectedRevision?: number,
+  ): Promise<CanvasBoardHouseOrderOutcome>
   /** Run the deterministic firmware manifest and optional pin check, then persist the report. */
   firmwareCheck(
     canvasId: string,
@@ -1042,6 +1076,8 @@ export interface CanvasServiceOptions {
   runManufacturing?: CanvasManufacturingRunner
   /** DFM preflight; absent when Thor does not expose checkDfm. */
   runDfm?: CanvasDfmRunner
+  /** Board-house adapter; defaults to the deterministic simulator. */
+  boardHouse?: BoardHouseAdapter
   /** Stage requirements used by the workspace next-action projection. */
   stageRequirements?: Record<string, string[]>
   /** Stage evidence rules used to derive field stages in the workspace. */
@@ -1062,6 +1098,7 @@ export class HermodCanvasService implements CanvasService {
   readonly #runQuotes: CanvasQuoteRunner | undefined
   readonly #runManufacturing: CanvasManufacturingRunner | undefined
   readonly #runDfm: CanvasDfmRunner | undefined
+  readonly #boardHouse: BoardHouseAdapter
   readonly #stageRequirements: Record<string, string[]> | undefined
   readonly #stageEvidence: Record<string, StageEvidenceRule[]> | undefined
   readonly #diagnostics: (() => Record<string, JsonValue>) | undefined
@@ -1078,6 +1115,7 @@ export class HermodCanvasService implements CanvasService {
     this.#runQuotes = options.runQuotes
     this.#runManufacturing = options.runManufacturing
     this.#runDfm = options.runDfm
+    this.#boardHouse = options.boardHouse ?? new SimulatedBoardHouse()
     this.#stageRequirements = options.stageRequirements
     this.#stageEvidence = options.stageEvidence
     this.#diagnostics = options.diagnostics
@@ -1703,6 +1741,130 @@ export class HermodCanvasService implements CanvasService {
       result.snapshot,
     )
     return { record: next, check, snapshot: result.snapshot }
+  }
+
+  async manufacturingQuote(
+    canvasId: string,
+    input: { quantity?: number; scenario?: string },
+    expectedRevision?: number,
+  ): Promise<CanvasBoardHouseQuoteOutcome> {
+    const canvas = this.#store.get(canvasId)
+    const record = readManufacturing(canvas.contract)
+    const board = record?.dfm?.board
+    if (record === undefined || board === undefined) {
+      throw new CanvasError(
+        'CANVAS_MANUFACTURING_NOT_READY',
+        `Canvas ${canvasId} has no DFM board outline; generate the package with DFM first.`,
+      )
+    }
+    const order = isObject(canvas.contract.manufacturingOrder)
+      ? canvas.contract.manufacturingOrder
+      : {}
+    const requested =
+      input.quantity ?? (typeof order.quantity === 'number' ? order.quantity : 5)
+    const quantity = Math.max(1, Math.min(100_000, Math.floor(requested)))
+    const scenario = input.scenario ?? 'normal'
+    if (!isBoardHouseScenario(scenario)) {
+      throw new CanvasError(
+        'CANVAS_INVALID_INPUT',
+        `Unknown board-house scenario ${scenario}; use normal, express or economy.`,
+      )
+    }
+    const layers =
+      typeof order.layers === 'number'
+        ? Math.max(1, Math.min(32, Math.floor(order.layers)))
+        : 2
+    let quote: BoardHouseQuote
+    try {
+      quote = await this.#boardHouse.quote({
+        widthMm: board.widthMm,
+        heightMm: board.heightMm,
+        quantity,
+        layers,
+        panelCount:
+          record.dfm?.panel?.checked === true ? (record.dfm.panel.count ?? 1) : 1,
+        scenario,
+        packageBytes: record.totalBytes,
+      })
+    } catch (error) {
+      throw new CanvasError(
+        'CANVAS_BOARD_HOUSE_UNAVAILABLE',
+        error instanceof Error ? error.message : String(error),
+      )
+    }
+    const result = this.#store.revise(
+      canvasId,
+      boardHouseQuotePatch(quote),
+      expectedRevision,
+    )
+    this.#emit(
+      'revised',
+      `Board-house quote: ${quote.quantity} boards at ${quote.unitPrice} ${quote.currency} (${quote.leadTimeDays} days, ${quote.supplier}).`,
+      result.snapshot,
+    )
+    return { quote, snapshot: result.snapshot }
+  }
+
+  async manufacturingOrder(
+    canvasId: string,
+    expectedRevision?: number,
+  ): Promise<CanvasBoardHouseOrderOutcome> {
+    const canvas = this.#store.get(canvasId)
+    const record = readManufacturing(canvas.contract)
+    const handoff = readManufacturingHandoff(canvas.contract)
+    const quote = readBoardHouseQuote(canvas.contract)
+    if (
+      record === undefined ||
+      record.check?.passed !== true ||
+      handoff === undefined ||
+      quote === undefined
+    ) {
+      throw new CanvasError(
+        'CANVAS_MANUFACTURING_NOT_READY',
+        `Canvas ${canvasId} needs a ready package, a handoff manifest and a board-house quote before ordering.`,
+      )
+    }
+    const order = isObject(canvas.contract.manufacturingOrder)
+      ? canvas.contract.manufacturingOrder
+      : {}
+    const layers =
+      typeof order.layers === 'number'
+        ? Math.max(1, Math.min(32, Math.floor(order.layers)))
+        : 2
+    const packageSha256 = createHash('sha256')
+      .update(handoff.files.map((file) => `${file.name}:${file.sha256}`).join('\n'))
+      .digest('hex')
+    let receipt: BoardHouseOrder
+    try {
+      receipt = await this.#boardHouse.placeOrder({
+        widthMm: quote.boardWidthMm,
+        heightMm: quote.boardHeightMm,
+        quantity: quote.quantity,
+        layers,
+        panelCount: quote.panelCount,
+        scenario: quote.scenario,
+        quoteTotal: quote.totalPrice,
+        packageSha256,
+        fileCount: handoff.totals.files,
+        packageBytes: handoff.totals.bytes,
+      })
+    } catch (error) {
+      throw new CanvasError(
+        'CANVAS_BOARD_HOUSE_UNAVAILABLE',
+        error instanceof Error ? error.message : String(error),
+      )
+    }
+    const result = this.#store.revise(
+      canvasId,
+      boardHouseOrderPatch(receipt),
+      expectedRevision,
+    )
+    this.#emit(
+      'revised',
+      `Simulated board-house order ${receipt.orderId} for ${receipt.quantity} boards (no upload).`,
+      result.snapshot,
+    )
+    return { order: receipt, snapshot: result.snapshot }
   }
 
   #runDfmCheck(
@@ -2812,6 +2974,26 @@ export async function dispatchCanvas(
       }
       case 'manufacturing.handoff': {
         const outcome = await service.manufacturingHandoff(
+          readString(input, 'canvasId'),
+          readOptionalNumber(input, 'expectedRevision'),
+        )
+        return { ok: true, value: outcome as unknown as JsonValue }
+      }
+      case 'manufacturing.quote': {
+        const outcome = await service.manufacturingQuote(
+          readString(input, 'canvasId'),
+          {
+            ...(readOptionalNumber(input, 'quantity') === undefined
+              ? {}
+              : { quantity: readOptionalNumber(input, 'quantity') }),
+            ...(typeof input.scenario === 'string' ? { scenario: input.scenario } : {}),
+          },
+          readOptionalNumber(input, 'expectedRevision'),
+        )
+        return { ok: true, value: outcome as unknown as JsonValue }
+      }
+      case 'manufacturing.order': {
+        const outcome = await service.manufacturingOrder(
           readString(input, 'canvasId'),
           readOptionalNumber(input, 'expectedRevision'),
         )
