@@ -27,4 +27,9 @@ export interface KnowledgeService {
   recommend(request: RecommendationRequest): Promise<RecommendationResult | undefined>
 }
 
+/** Optional Mimir surface used by the diagnostics bundle (M21-E). */
+export interface RecommendationStatsService {
+  recommendationStats(options?: { now?: string; staleDays?: number }): unknown
+}
+
 export const KNOWLEDGE_SERVICE = 'hermodKnowledge'

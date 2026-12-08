@@ -42,7 +42,9 @@ import {
 import {
   KNOWLEDGE_SERVICE,
   type KnowledgeService,
+  type RecommendationStatsService,
 } from './recommendation.js'
+import type { JsonValue } from './canvas.js'
 
 export const name = 'hermod-heimdall'
 export const inject = ['tools']
@@ -435,13 +437,29 @@ export function apply(ctx: Context, config: Config): void {
     moduleImpactRules: config.moduleImpactRules,
     stageRequirements: config.stageRequirements,
     stageEvidence: config.stageEvidence,
-    diagnostics: () => ({
-      metrics: metrics?.readTail(200) ?? [],
-      kvasirTraces: readJsonlTail(
-        join(process.env.DSH_HOME ?? '.hermod', 'kvasir-traces.jsonl'),
-        200,
-      ),
-    }),
+    diagnostics: () => {
+      const knowledge = ctx.get(KNOWLEDGE_SERVICE) as
+        | (Partial<KnowledgeService> & Partial<RecommendationStatsService>)
+        | undefined
+      let recommendationStats: JsonValue = null
+      if (typeof knowledge?.recommendationStats === 'function') {
+        try {
+          recommendationStats = JSON.parse(
+            JSON.stringify(knowledge.recommendationStats()),
+          ) as JsonValue
+        } catch {
+          recommendationStats = { error: 'recommendation_stats_failed' }
+        }
+      }
+      return {
+        metrics: metrics?.readTail(200) ?? [],
+        kvasirTraces: readJsonlTail(
+          join(process.env.DSH_HOME ?? '.hermod', 'kvasir-traces.jsonl'),
+          200,
+        ),
+        recommendationStats,
+      }
+    },
     runGate: async (input) => {
       const result = await runStageGate(
         {

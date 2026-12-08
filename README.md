@@ -22,7 +22,7 @@ Hermod 的编排与门禁插件：维护设计阶段状态机、校验阶段契�
 - 持久化文件损坏时插件启动日志报错并**禁用本次会话的持久化**，不会覆盖未知数据；单个非法画布条目会被跳过并告警，合法条目照常加载
 - 画布备份：每次成功持久化前把上一版快照复制到 `hermod-canvases.json.bak`，主文件损坏时可人工检查恢复（DSH 不会自动覆盖）
 - 本地指标：`MetricsRecorder` 把 `gate.run` 与 `canvas.event` 追加到 `$DSH_HOME/hermod-metrics.jsonl`（默认 5 MB，轮转为 `.1`）；只在本机，不上传
-- 诊断包：`canvas.diagnostics` 本地组装画布快照、工程图投影、画布列表、运行时信息、最近 200 条指标与 Kvasir 留痕，返回 `{filename,bundle}` 供画布下载；纯读，不改 revision
+- 诊断包：`canvas.diagnostics` 本地组装画布快照、工程图投影、画布列表、运行时信息、最近 200 条指标、Kvasir 留痕与 `hermodKnowledge.recommendationStats`（Mimir 缺失时为 `null`），返回 `{filename,bundle}` 供画布下载；纯读，不改 revision
 - 执行器证据门禁：`electrical` 阶段由 Heimdall 真实调用 Thor 的 ERC/DRC，`mechanical` 阶段真实调用 Magni 的 STEP 几何检查；失败阻断推进并自动生成 `Critical` 热点
 - 执行器服务按 key 解析：`hermodElectrical`（Thor）与 `hermodMechanical`（Magni），Heimdall 不 import 下游源码，只校验统一证据信封
 - 设计树（Design Tree）：`CanvasSnapshot.tree` 以「树形功能卡 + 类型化依赖边」组织工程建议，17 张卡/10 条连接的确定性模板从提案契约生成；结构校验覆盖唯一根、父子环、重复 ID 与端口引用
