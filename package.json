@@ -13,9 +13,11 @@
     }
   },
   "files": [
+    "README.md",
+    "README.zh.md",
+    "README.fr.md",
     "lib",
-    "scripts/*.mjs",
-    "README.md"
+    "scripts/*.mjs"
   ],
   "engines": {
     "dsh": ">=0.2.2-rc.5 <0.3.0",
@@ -47,5 +49,17 @@
   "repository": {
     "type": "git",
     "url": "git+https://github.com/Hermod-Engine/dsh-hermod-heimdall.git"
+  },
+  "keywords": [
+    "hermod",
+    "dsh",
+    "deepseek-harness",
+    "gate",
+    "workflow",
+    "state-machine"
+  ],
+  "homepage": "https://github.com/Hermod-Engine/dsh-hermod-heimdall#readme",
+  "bugs": {
+    "url": "https://github.com/Hermod-Engine/dsh-hermod-heimdall/issues"
   }
 }

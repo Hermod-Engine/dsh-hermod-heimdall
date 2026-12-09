@@ -1,73 +1,78 @@
+<p align="center"><img src="https://raw.githubusercontent.com/Hermod-Engine/.github/main/docs/portal/assets/hermod.jpeg" alt="Hermod logo" width="96" height="96"></p>
+
 # dsh-hermod-heimdall
+[English](README.md) · [中文](README.zh.md) · [Français](README.fr.md)
 
-Hermod 的编排与门禁插件：维护设计阶段状态机、校验阶段契约、生成 CCS 决策节点，并维护画布状态。它不包含任何电子或机械设计逻辑。
+> Pre-release: Hermod 0.1.0 is not yet published to npm; the beta installs from local tarballs.
 
-## 当前状态（Milestone 20-C：批量撤销与跨画布复核对比）
+Hermod's orchestration and gate plugin: it maintains the design-stage state machine, validates stage contracts, generates CCS decision nodes and maintains canvas state. It contains no electrical or mechanical design logic.
 
-- DSH/Cordis 插件骨架：`name = 'hermod-heimdall'`，`inject = ['tools']`
-- 6 个工具：`hermod_advance_stage`、`hermod_check_cross_domain`、`hermod_get_canvas`、`hermod_resolve_decision`、`hermod_resolve_canvas`、`hermod_revise_proposal`
-- 跨域一致性门禁（M19-A）：`cross_domain` 阶段在契约字段齐全后，对设计树的 `provides` / `interface` / `depends` 显式连接做确定性检查——端口方向、端口类型、电源轨电压（源 `voltageOut` 对目标 `voltageMin`/`voltageMax`，0.05 V 容差）、数据协议（特定端口与选型 `interfaces` 必须同时支持），并把契约 `powerBudget` 峰值电流与已绑定电源的最大 `currentMax` 对照。冲突生成 CCS 决策节点（`interfaces.<edgeId>`）与 `Critical` 热点，阻断阶段推进；无选型快照或缺少端口时只记录“未检查”，不猜测。检查不解析自然语言、不访问网络。
-- 固件引脚一致性（M19-A2）：`hermod.firmware.json` 新增可选 `mcuRef` 与 `pins[]{pin,net,function?}`；`firmware.check` 在声明 `pins[]` 时读取契约 `schematicPath`，调用 Thor 原理图导出的 `pins[]`，按 `mcuRef` 过滤 MCU 引脚并逐条比对网络。错误码 `FIRMWARE_MCU_MISSING`/`FIRMWARE_PIN_DUPLICATE`/`FIRMWARE_PIN_MISSING`/`FIRMWARE_PIN_NET_MISMATCH`/`FIRMWARE_SCHEMATIC_MISSING`/`FIRMWARE_SCHEMATIC_UNAVAILABLE`；结果带 `pinCheck{mcuRef,declared,matched,mismatched,missing,unused}`。只做确定性比对，不执行构建。
-- 模拟供应商报价（M19-B1）：`quotes.refresh` 对已绑定主选型调用 Mimir 的供应商适配器（当前为确定性模拟器），把报价写入 `DesignSelection.offers`，由既有 BOM 规则重算库存/MOQ/交期风险。支持 `normal`/`shortage`/`price-spike`/`long-lead`/`no-offer` 场景；适配器缺失返回 `CANVAS_QUOTES_UNAVAILABLE`，非法载荷或调用失败同样结构化返回且不写 revision。真实立创 API 适配器待凭证配置后替换，协议不变。
-- DFM 与交付清单（M19-D）：`manufacturing.generate`/`manufacturing.check` 会调用 Thor `checkDfm` 解析板框与可选拼板/阻抗规格，把 `dfm{board,panel,impedance,checks,errors,warnings}` 写入制造包记录；DFM 失败通过 `check.errors` 阻断就绪。`manufacturing.handoff` 仅在就绪时生成带 SHA-256 的本地交付清单（板文件 + Gerber + 钻孔 + 坐标），`transport:'local'`，**不做任何网络上传**。缺源/执行器失败仍结构化返回；交付清单未就绪返回 `CANVAS_MANUFACTURING_NOT_READY`。
-- 模拟板厂（M19-E）：`src/board-house.ts` 定义可替换的 `BoardHouseAdapter`，默认实现 `SimulatedBoardHouse` 按板框尺寸、层数、数量与 `normal`/`express`/`economy` 场景确定性生成单价、合计、拼板数与交期，`libraryVersion = hermod-board-house@0.1.0`。`manufacturing.quote({canvasId,quantity?,scenario?,expectedRevision?})` 读取 DFM 板框并写入 `contract.manufacturingQuote`；`manufacturing.order({canvasId,expectedRevision?})` 要求就绪制造包、交付清单与已保存报价，对交付清单文件校验和计算组合 SHA-256 后生成模拟回执并写入 `contract.manufacturingOrderReceipt`。两者均 CAS 打回 `Draft` 并发出 `revised` 事件；未就绪返回 `CANVAS_MANUFACTURING_NOT_READY`，适配器缺失/失败返回 `CANVAS_BOARD_HOUSE_UNAVAILABLE`。**不联网、不产生真实订单、不上传任何文件**；真实板厂适配器需凭证与显式授权后接入，接口保持不变。
-- 制造包与就绪门禁（M19-C）：`manufacturing.generate` 从契约 `boardPath` 调用 Thor `exportManufacturing` 生成 Gerber/钻孔/贴片坐标，把文件索引写入 `contract.manufacturing` 并经 CAS 打回 `Draft`；`manufacturing.check` 重新核对磁盘文件、Edge.Cuts、钻孔与坐标行数。缺源返回 `CANVAS_MANUFACTURING_SOURCE_MISSING`，执行器缺失/失败返回 `CANVAS_MANUFACTURING_UNAVAILABLE`/`CANVAS_MANUFACTURING_FAILED`，均不改 revision。BOM 缺口与 DRC 失败只作为 warning，不替代既有设计门禁。
-- 画布持久化当前契约：决策解答可把 `fieldValue` 写回契约，后续门禁可省略 `contract` 直接校验画布
-- CCS 下游影响预览：决策选项携带 `thor` / `magni` 将触发的校验项
-- Mimir 推荐：决策节点自动带 `recommendation{optionId,tier,confidence,basis,downstream}`，并保留 `recommendedOptionId` / `recommendationBasis` / `recommendationTier` 兼容字段（策展 S/A + 人工批准的 A 级晋升；P/Rejected 不参与）
-- 画布状态机：`Draft → Proposed → Accepted / Rejected`；在 `Accepted` / `Rejected` 下修改决策自动打回 `Draft`
-- 风险热点：`Critical / Warning / Info`，按严重程度排序
-- 发布 `hermod/canvas-event` 供 Kvasir 留痕；`DecisionResolution` 可供 Mimir 后续推荐
-- `CanvasStore` 默认原子持久化到 `$DSH_HOME/hermod-canvases.json`（无 `DSH_HOME` 时 `.hermod/hermod-canvases.json`），DSH 重启后画布、契约、决策解答、风险热点与历史均可恢复
-- 持久化文件损坏时插件启动日志报错并**禁用本次会话的持久化**，不会覆盖未知数据；单个非法画布条目会被跳过并告警，合法条目照常加载
-- 画布备份：每次成功持久化前把上一版快照复制到 `hermod-canvases.json.bak`，主文件损坏时可人工检查恢复（DSH 不会自动覆盖）
-- 本地指标：`MetricsRecorder` 把 `gate.run` 与 `canvas.event` 追加到 `$DSH_HOME/hermod-metrics.jsonl`（默认 5 MB，轮转为 `.1`）；只在本机，不上传
-- 诊断包：`canvas.diagnostics` 本地组装画布快照、工程图投影、画布列表、运行时信息、最近 200 条指标、Kvasir 留痕与 `hermodKnowledge.recommendationStats`（Mimir 缺失时为 `null`），返回 `{filename,bundle}` 供画布下载；纯读，不改 revision
-- 共享存储（M23-A）：`canvasBackend: 'file' | 'sqlite'`（默认 `file`）与 `canvasDatabasePath`（默认 `$DSH_HOME/hermod-canvases.sqlite`）。SQLite 后端使用 Node 内置 `node:sqlite`，每个画布一行（`id/revision/state/stage/updated_at/snapshot`），每次变更在 `BEGIN IMMEDIATE` 事务中重写，WAL + `busy_timeout=5000`；初始化失败返回 `CANVAS_STORE_INVALID` 并降级为内存模式，不覆盖未知文件。`CanvasStore` 的 revision CAS 与状态机不因后端改变；JSON 文件模式保留 `.bak` 与原子写入。决策见 `.github/docs/adr/0001-shared-canvas-sqlite.md`。单身份共享（M23-B）：DSH 0.2.2-rc.5 仅提供 `owner` principal，所有已认证客户端共享同一 SQLite 画布；画布客户端轮询 `canvas.list` 自动同步 revision，actor 归属与成员权限留待后续
-- 迁移与备份（M23-C）：`scripts/migrate-store.mjs --source <hermod-canvases.json> --db <db.sqlite> [--dry-run] [--force] [--json]` 把 JSON 画布导入 SQLite（写入后逐画布校验，源文件不动）；`scripts/backup-store.mjs --db <db.sqlite> --out <backup.sqlite> [--force] [--json]` 用 `VACUUM INTO` 生成并读回校验备份。正常保存只 upsert、不删除未见画布。多进程写协调（M23-D）：SQLite `save` 使用按行 CAS（`UPDATE ... WHERE id = ? AND revision = ?`，新行 INSERT），冲突整批回滚并抛 `CanvasCasConflictError`，`CanvasStore` 重新加载权威快照后返回 `CANVAS_REVISION_CONFLICT`；`dispatchCanvas` 在每个请求前调用 `syncFromPersistence()` 采纳其他进程的更高 revision。JSON 文件后端仍为单进程
-- 变更推送（M23-E）：`watch({canvasId, since, timeoutMs?})` 是只读长轮询端点，本地写入通过事件唤醒、外部 revision 由服务端按 `watchIntervalMs`（默认 1000 ms）检测；revision 变化立即返回 `{changed:true, revision, state, stage, updatedAt}`，超时返回 `changed:false`，不写 revision、不发事件。画布改用该端点替换 5 秒轮询；插件卸载时 `dispose()` 清理计时器并唤醒等待者。
+## Current status (Milestone 20-C: batch undo and cross-canvas review comparison)
 
-## 固件构建（M22-B）
+- DSH/Cordis plugin skeleton: `name = 'hermod-heimdall'`, `inject = ['tools']`
+- 6 tools: `hermod_advance_stage`, `hermod_check_cross_domain`, `hermod_get_canvas`, `hermod_resolve_decision`, `hermod_resolve_canvas`, `hermod_revise_proposal`
+- Cross-domain consistency gate (M19-A): once contract fields are complete, the `cross_domain` stage performs deterministic checks on the design tree's explicit `provides` / `interface` / `depends` connections — port direction, port type, power-rail voltage (source `voltageOut` vs. target `voltageMin`/`voltageMax`, 0.05 V tolerance), data protocol (specific ports and selection `interfaces` must both support it) — and compares the contract `powerBudget` peak current against the largest `currentMax` of bound power selections. Conflicts generate CCS decision nodes (`interfaces.<edgeId>`) and `Critical` hotspots and block stage advancement; when a selection snapshot is missing or ports are absent it only records "not checked" and never guesses. The check does not parse natural language and does not access the network.
+- Firmware pin consistency (M19-A2): `hermod.firmware.json` adds optional `mcuRef` and `pins[]{pin,net,function?}`; when `pins[]` is declared, `firmware.check` reads the contract `schematicPath`, calls Thor's schematic-exported `pins[]`, filters MCU pins by `mcuRef` and compares nets one by one. Error codes `FIRMWARE_MCU_MISSING`/`FIRMWARE_PIN_DUPLICATE`/`FIRMWARE_PIN_MISSING`/`FIRMWARE_PIN_NET_MISMATCH`/`FIRMWARE_SCHEMATIC_MISSING`/`FIRMWARE_SCHEMATIC_UNAVAILABLE`; results carry `pinCheck{mcuRef,declared,matched,mismatched,missing,unused}`. Deterministic comparison only; no build is executed.
+- Simulated supplier quotes (M19-B1): `quotes.refresh` calls Mimir's supplier adapter (currently a deterministic simulator) for bound primary selections, writes quotes into `DesignSelection.offers`, and the existing BOM rules recompute stock/MOQ/lead-time risk. Supports the `normal`/`shortage`/`price-spike`/`long-lead`/`no-offer` scenarios; a missing adapter returns `CANVAS_QUOTES_UNAVAILABLE`, and invalid payloads or call failures also return structured errors without writing a revision. The live LCSC API adapter will replace it once credentials are configured; the protocol stays the same.
+- DFM and handoff manifest (M19-D): `manufacturing.generate`/`manufacturing.check` call Thor `checkDfm` to parse the board outline and optional panelization/impedance specifications, and write `dfm{board,panel,impedance,checks,errors,warnings}` into the manufacturing package record; DFM failures block readiness through `check.errors`. `manufacturing.handoff` only generates, when ready, a local handoff manifest with SHA-256 (board file + Gerbers + drill + position), `transport:'local'`, **without any network upload**. Missing sources/executor failures still return structured errors; a not-ready handoff returns `CANVAS_MANUFACTURING_NOT_READY`.
+- Simulated board house (M19-E): `src/board-house.ts` defines a replaceable `BoardHouseAdapter`; the default `SimulatedBoardHouse` deterministically produces unit price, total, panel count and lead time from board-outline size, layer count, quantity and the `normal`/`express`/`economy` scenarios, with `libraryVersion = hermod-board-house@0.1.0`. `manufacturing.quote({canvasId,quantity?,scenario?,expectedRevision?})` reads the DFM board outline and writes `contract.manufacturingQuote`; `manufacturing.order({canvasId,expectedRevision?})` requires a ready manufacturing package, handoff manifest and saved quote, computes a combined SHA-256 over the handoff file checksums, then generates a simulated receipt and writes `contract.manufacturingOrderReceipt`. Both use CAS to return the canvas to `Draft` and emit `revised` events; not-ready returns `CANVAS_MANUFACTURING_NOT_READY`, and a missing/failed adapter returns `CANVAS_BOARD_HOUSE_UNAVAILABLE`. **No network, no real orders, no file uploads**; a real board-house adapter requires credentials and explicit authorization, with the interface unchanged.
+- Manufacturing package and readiness gate (M19-C): `manufacturing.generate` calls Thor `exportManufacturing` from the contract `boardPath` to produce Gerbers/drill/placement position, writes the file index into `contract.manufacturing` and returns to `Draft` via CAS; `manufacturing.check` re-verifies disk files, Edge.Cuts, drill and position row counts. A missing source returns `CANVAS_MANUFACTURING_SOURCE_MISSING`; a missing/failed executor returns `CANVAS_MANUFACTURING_UNAVAILABLE`/`CANVAS_MANUFACTURING_FAILED`, none of which changes the revision. BOM gaps and DRC failures are only warnings and do not replace the existing design gates.
+- Current canvas persistence contract: decision answers can write `fieldValue` back into the contract, and subsequent gates can omit `contract` and validate the canvas directly
+- CCS downstream impact preview: decision options carry the checks `thor` / `magni` will trigger
+- Mimir recommendations: decision nodes automatically carry `recommendation{optionId,tier,confidence,basis,downstream}`, while keeping the compatible `recommendedOptionId` / `recommendationBasis` / `recommendationTier` fields (curated S/A + manually approved A-tier promotions; P/Rejected excluded)
+- Canvas state machine: `Draft → Proposed → Accepted / Rejected`; editing decisions while `Accepted` / `Rejected` automatically returns the canvas to `Draft`
+- Risk hotspots: `Critical / Warning / Info`, sorted by severity
+- Publishes `hermod/canvas-event` for Kvasir traces; `DecisionResolution` is available for later Mimir recommendations
+- `CanvasStore` atomically persists to `$DSH_HOME/hermod-canvases.json` by default (`.hermod/hermod-canvases.json` without `DSH_HOME`); after a DSH restart, canvases, contracts, decision answers, risk hotspots and history are all restored
+- If the persistence file is corrupted, the plugin logs an error at startup and **disables persistence for the session**, never overwriting unknown data; individual invalid canvas entries are skipped with a warning while valid entries load normally
+- Canvas backup: before each successful persist, the previous snapshot is copied to `hermod-canvases.json.bak`, so a damaged main file can be inspected and restored manually (DSH will not overwrite it automatically)
+- Local metrics: `MetricsRecorder` appends `gate.run` and `canvas.event` to `$DSH_HOME/hermod-metrics.jsonl` (5 MB by default, rotated to `.1`); local only, never uploaded
+- Diagnostics bundle: `canvas.diagnostics` locally assembles the canvas snapshot, drawing projection, canvas list, runtime information, the last 200 metrics, Kvasir traces and `hermodKnowledge.recommendationStats` (`null` when Mimir is missing), returning `{filename,bundle}` for canvas download; pure read, no revision change
+- Shared storage (M23-A): `canvasBackend: 'file' | 'sqlite'` (default `file`) and `canvasDatabasePath` (default `$DSH_HOME/hermod-canvases.sqlite`). The SQLite backend uses Node's built-in `node:sqlite`, one row per canvas (`id/revision/state/stage/updated_at/snapshot`), rewritten on every change in a `BEGIN IMMEDIATE` transaction, WAL + `busy_timeout=5000`; initialization failure returns `CANVAS_STORE_INVALID` and degrades to in-memory mode without overwriting unknown files. `CanvasStore`'s revision CAS and state machine are unchanged by the backend; JSON file mode keeps `.bak` and atomic writes. Decisions in `.github/docs/adr/0001-shared-canvas-sqlite.md`. Single-identity sharing (M23-B): DSH 0.2.2-rc.5 only provides the `owner` principal, so all authenticated clients share the same SQLite canvas; the canvas client polls `canvas.list` to sync revisions automatically, while actor attribution and member permissions are left for later
+- Migration and backup (M23-C): `scripts/migrate-store.mjs --source <hermod-canvases.json> --db <db.sqlite> [--dry-run] [--force] [--json]` imports JSON canvases into SQLite (verified per canvas after writing, source file untouched); `scripts/backup-store.mjs --db <db.sqlite> --out <backup.sqlite> [--force] [--json]` creates and read-back-verifies a backup with `VACUUM INTO`. Normal saves are upsert-only and never delete canvases not seen. Multi-process write coordination (M23-D): SQLite `save` uses per-row CAS (`UPDATE ... WHERE id = ? AND revision = ?`, INSERT for new rows); conflicts roll back the whole batch and throw `CanvasCasConflictError`, and `CanvasStore` reloads the authoritative snapshot before returning `CANVAS_REVISION_CONFLICT`; `dispatchCanvas` calls `syncFromPersistence()` before each request to adopt higher revisions from other processes. The JSON file backend remains single-process
+- Change push (M23-E): `watch({canvasId, since, timeoutMs?})` is a read-only long-poll endpoint; local writes wake it through events, external revisions are detected server-side at `watchIntervalMs` (default 1000 ms); a revision change returns `{changed:true, revision, state, stage, updatedAt}` immediately, a timeout returns `changed:false`, and it writes no revision and emits no events. The canvas uses this endpoint instead of 5-second polling; `dispose()` cleans up timers and wakes waiters when the plugin unloads.
 
-- `firmware.build({canvasId, build?, expectedRevision?})`：先运行与 `firmware.check` 相同的清单与可选引脚校验，再读取契约 `firmwareBuild{projectDir,environment,clean,timeoutSeconds,pioPath}`（调用参数可覆盖）调用 `hermodFirmware` 的 `buildFirmware`（Brokkr），把 `contract.firmwareCheck` 与 `contract.firmwareBuildResult` 一次 CAS 写入并打回 `Draft`。清单失败时不执行构建，`firmwareBuildResult` 置 `null`；Brokkr 缺失返回 `CANVAS_FIRMWARE_UNAVAILABLE` 且不改 revision。
-- `debug` 阶段新增证据规则 `brokkr/firmware`（`pathField: firmwarePath`，`inputField: firmwareBuild`，`requiredWhenPresent: true`）：清单/引脚检查失败即阻断；提供 `firmwareBuild` 时还会真实执行 PlatformIO 构建，失败返回 `executor_failed` 并生成 `Critical` 热点。构建结果中的 `artifacts`、`exitCode`、`outputTail` 保留在证据 `details.build`。
-- 工作区固件产物状态由 `firmwareCheck` 与 `firmwareBuildResult` 共同派生；构建配置已存在但无结果或构建失败时，`nextActions` 提供「运行固件构建 / 修复并重新构建固件」。
-- 执行器证据门禁：`electrical` 阶段由 Heimdall 真实调用 Thor 的 ERC/DRC，`mechanical` 阶段真实调用 Magni 的 STEP 几何检查；失败阻断推进并自动生成 `Critical` 热点
-- 执行器服务按 key 解析：`hermodElectrical`（Thor）与 `hermodMechanical`（Magni），Heimdall 不 import 下游源码，只校验统一证据信封
-- 设计树（Design Tree）：`CanvasSnapshot.tree` 以「树形功能卡 + 类型化依赖边」组织工程建议，17 张卡/10 条连接的确定性模板从提案契约生成；结构校验覆盖唯一根、父子环、重复 ID 与端口引用
-- 设计树编辑：`tree.move`（改父级/排序，禁止根移动与移入后代）、`tree.connect`/`tree.disconnect`（端口类型/方向校验）、`tree.card.status`（Proposed ↔ Accepted/Rejected）；`cardReadiness` 按父卡片与入边状态计算就绪/阻塞原因
-- 选型与 BOM（P2）：卡片带 `selectionType`（支持 `sense.temperature.i2c` 等多级类型）、一个主选型 `selection` 与最多 8 个替代料 `alternates`；`selection.candidates` 合并 Mimir 候选池与契约 BOM，`selection.bind` / `selection.alternate` 校验类型兼容性；`bom.aggregate` 按 MPN+厂商去重汇总数量/报价/风险，`bom.completeness` 对缺选型与库存/MOQ/交期给出门禁结果
-- 升级提案窗口（P4）：调试会话通过后，`createUpgradeProposals` 按候选功能卡生成确定性升级提案（供电余量、采样精度、接口保护、装配间隙、自检日志等，ID 由 case+card 固定）；`debug.upgrades` 只读列出，`debug.apply-upgrades` 把选中的提案转换为 `upgrade.<cardId>` CCS 决策节点（apply/defer），写回后打回 `Draft`
-- 选型复核（M20-A）：升级 apply 且卡片已有替代料时，自动生成 `selection-review.<cardId>` 决策节点。选项为 `keep`、`switch:<mpn>`（主选型锁定时不提供）与 `defer`；切换复用 `promoteAlternate` 的 Mimir 候选重取与卡片硬约束校验，失败在解答前拒绝，不会留下已解答但未切换的决策。结果写入卡片契约 `selectionReviews[]`；`defer`/自由方案额外生成 Warning 热点（`contract-field: selection-review.<cardId>`）。`hermod_resolve_decision` 与画布 RPC 共用同一服务路径，workspace 将复核节点挂到所属卡片并作为最高优先级决策动作。
-- 复核批量、撤销与历史（M20-B）：`selection.reviews` 只读返回逐卡复核历史、待处理节点与可撤销的最近切换；`selection.review.batch` 以 `keep`/`defer` 批量解答待处理复核（`switch` 必须逐卡处理），任一卡片缺失会在写入前拒绝；`selection.review.undo` 仅撤销最近一次仍对应当前主选型的切换，要求主选型已解锁，并复用替代料晋升的候选重取与硬约束复检。撤销写入 `choice:'undo'` 与 `undoesDecisionId`；`keep`/`switch`/`undo` 在没有未决复核时清除该卡的暂缓/自由方案 Warning 热点。workspace 节点新增只读 `selectionReviews[]` 供画布历史展示，无持久化 Schema 迁移。
-- 批量撤销与跨画布对比（M20-C）：`selection.review.undo.batch` 在一次调用中撤销多张卡最近的切换；显式 `cardIds` 时任一卡片不可撤销即在写入前拒绝，未指定时跳过锁定/已失效的卡片并在 `skipped[]` 返回原因。`selection.reviews.compare` 只读对比 1 个以上画布的卡片主选型与最近复核结果，按 `标题 + 选型类型` 对齐，返回 `selection` / `history` / `missing` 三类差异。两者都不新增持久化字段。
-- 跨画布回放（M20-D）：`selection.reviews.replay.plan` 只读生成回放计划——以源画布的主选型与替代料为目标，逐卡给出 `copy` / `skip` 与原因（目标锁定、类型不一致、源选型快照不满足目标 `selectionConstraints`、已一致、目标缺卡）。`selection.reviews.replay.apply` 在目标画布 CAS 下一次性写入所有可回放卡片：复制主选型（保留锁定状态、更新 `boundAt` 与回放来源说明）与替代料，并追加 `choice:'sync'` 的 `selectionReviews` 留痕（`decisionId = sync:<sourceCanvasId>:<sourceCardId>`），返回 `{snapshot,applied,skipped}`。全部跳过时不写 revision；不复制源画布历史、不解析自然语言、不新增持久化 Schema。
-- 工程图读模型（M16-A）：`canvas.workspace` 从快照确定性投影 `product → domain → card → artifact` 四层图，卡片/产物带阶段数组、证据徽标、就绪度与稳定 ID 的 `nextActions`；纯读，不写 revision、不发事件。产物节点附带 `source{field,path}`（解析自 `schematicPath` / `boardPath` / `stepPath|parts`）与 `drawing`（`contract.drawings[artifact]` 记录）
-- 图纸生成工作流（M16-B）：`drawings.generate` 按产物解析源路径、调用 Thor `exportSchematic`/`exportPcb`/`exportBom`/`exportStep` 或 Magni `exportDrawing`，成功后写入 `contract.drawings[artifact]`（`step` 同时写回 `stepPath`），经 CAS 打回 `Draft` 并发出既有 `revised` 事件；`drawings.preview` 只读返回内联 SVG（上限 2 MB）。源缺失返回 `DRAWING_SOURCE_MISSING` 且不改 revision，执行器缺失返回 `DRAWING_EXECUTOR_UNAVAILABLE`，执行失败返回 `DRAWING_GENERATION_FAILED`
-- 知识飞轮度量（M21-F）：`knowledge.metrics` 只读调用 `hermodKnowledge.recommendationStats`，返回 Mimir 的确定性采纳统计（总量/分档/目标/偏离/过期/分歧）并做 JSON 归一化；Mimir 缺失或度量失败返回 `CANVAS_KNOWLEDGE_UNAVAILABLE`。不写 revision、不发事件、不读取画布。画布顶部「知识飞轮」面板消费该端点。
-- 实机调试（P3）：`CanvasSnapshot.debugCases` 持久化调试会话；`debug.report` 把自由文本症状确定性定位到最多 5 张候选功能卡并为每卡生成建议；`debug.confirm` 通过建议时必须提供证据，全部通过才把会话置为 `confirmed`；`debug.resolve` 支持工程师整体确认。会话首次确认时发布 `debug-confirmed` 事件，供 Kvasir 静默写入 B 级留痕
+## Firmware build (M22-B)
 
-## 与 DSH 平台的契约
+- `firmware.build({canvasId, build?, expectedRevision?})`: first runs the same manifest and optional pin checks as `firmware.check`, then reads the contract `firmwareBuild{projectDir,environment,clean,timeoutSeconds,pioPath}` (call parameters can override) and invokes `hermodFirmware`'s `buildFirmware` (Brokkr), writing `contract.firmwareCheck` and `contract.firmwareBuildResult` in a single CAS and returning to `Draft`. On manifest failure no build runs and `firmwareBuildResult` is set to `null`; a missing Brokkr returns `CANVAS_FIRMWARE_UNAVAILABLE` and does not change the revision.
+- The `debug` stage gains the evidence rule `brokkr/firmware` (`pathField: firmwarePath`, `inputField: firmwareBuild`, `requiredWhenPresent: true`): manifest/pin check failures block immediately; when `firmwareBuild` is provided, a real PlatformIO build is executed, and failure returns `executor_failed` and creates a `Critical` hotspot. The build result's `artifacts`, `exitCode` and `outputTail` are kept in evidence `details.build`.
+- Workspace firmware artifact status is derived from `firmwareCheck` and `firmwareBuildResult` together; when a build configuration exists but has no result or the build failed, `nextActions` offers 「运行固件构建 / 修复并重新构建固件」 (run firmware build / fix and rebuild firmware).
+- Executor evidence gates: in the `electrical` stage Heimdall genuinely calls Thor's ERC/DRC, and in `mechanical` it genuinely calls Magni's STEP geometry check; failures block advancement and automatically create `Critical` hotspots
+- Executor services are resolved by key: `hermodElectrical` (Thor) and `hermodMechanical` (Magni); Heimdall does not import downstream source, it only validates the unified evidence envelope
+- Design tree: `CanvasSnapshot.tree` organizes engineering proposals as "tree-shaped function cards + typed dependency edges", with a deterministic template of 17 cards / 10 connections generated from the proposal contract; structural validation covers the unique root, parent-child cycles, duplicate IDs and port references
+- Design tree editing: `tree.move` (change parent/order; root moves and moves into descendants are rejected), `tree.connect`/`tree.disconnect` (port type/direction validation), `tree.card.status` (Proposed ↔ Accepted/Rejected); `cardReadiness` computes readiness/blocking reasons from the parent card and incoming-edge source states
+- Component selection and BOM (P2): cards carry `selectionType` (multi-level types such as `sense.temperature.i2c` are supported), one primary selection `selection` and up to 8 alternates `alternates`; `selection.candidates` merges the Mimir candidate pool with the contract BOM; `selection.bind` / `selection.alternate` validate type compatibility; `bom.aggregate` deduplicates by MPN + manufacturer and aggregates quantity/quote/risk; `bom.completeness` produces gate results for missing selections and stock/MOQ/lead-time
+- Upgrade proposal window (P4): after a debug session passes, `createUpgradeProposals` generates deterministic upgrade proposals per candidate function card (power margin, sensing precision, interface protection, assembly clearance, self-test logging, etc.; IDs fixed by case + card); `debug.upgrades` lists them read-only, and `debug.apply-upgrades` converts selected proposals into `upgrade.<cardId>` CCS decision nodes (apply/defer), returning to `Draft` after write-back
+- Selection review (M20-A): when an upgrade applies and the card already has alternates, a `selection-review.<cardId>` decision node is generated automatically. The options are `keep`, `switch:<mpn>` (not offered while the primary selection is locked) and `defer`; switching reuses `promoteAlternate`'s Mimir candidate re-fetch and card hard-constraint validation, and failures are rejected before answering, so no answered-but-unswitched decision is left behind. Results are written to the card contract `selectionReviews[]`; `defer`/free-form answers additionally create a Warning hotspot (`contract-field: selection-review.<cardId>`). `hermod_resolve_decision` and the canvas RPC share the same service path, and workspace attaches review nodes to their card and ranks them as the highest-priority decision action.
+- Review batch, undo and history (M20-B): `selection.reviews` read-only returns per-card review history, pending nodes and the undoable latest switch; `selection.review.batch` answers pending reviews in batch with `keep`/`defer` (`switch` must be handled card by card), rejecting before writing if any card is missing; `selection.review.undo` only undoes the latest switch that still matches the current primary selection, requires the primary selection to be unlocked, and reuses alternate promotion's candidate re-fetch and hard-constraint re-check. Undo writes `choice:'undo'` and `undoesDecisionId`; `keep`/`switch`/`undo` clear the card's defer/free-form Warning hotspots when no pending review remains. Workspace nodes gain read-only `selectionReviews[]` for canvas history display, with no persistence schema migration.
+- Batch undo and cross-canvas comparison (M20-C): `selection.review.undo.batch` undoes the latest switches of multiple cards in one call; with explicit `cardIds`, if any card is not undoable the write is rejected before it happens, and when omitted, locked/expired cards are skipped with reasons in `skipped[]`. `selection.reviews.compare` read-only compares the primary selections and latest review results of one or more canvases, aligned by "title + selection type", returning three kinds of differences: `selection` / `history` / `missing`. Neither adds persistence fields.
+- Cross-canvas replay (M20-D): `selection.reviews.replay.plan` read-only generates a replay plan — using the source canvas's primary selections and alternates as the target, it gives per card `copy` / `skip` with reasons (target locked, type mismatch, source selection snapshot not satisfying the target `selectionConstraints`, already identical, card missing in target). `selection.reviews.replay.apply` writes all replayable cards in one pass under target-canvas CAS: it copies the primary selection (preserving the locked state, updating `boundAt` and the replay-source note) and alternates, and appends a `choice:'sync'` `selectionReviews` trace (`decisionId = sync:<sourceCanvasId>:<sourceCardId>`), returning `{snapshot,applied,skipped}`. When everything is skipped, no revision is written; source canvas history is not copied, natural language is not parsed, and no persistence schema is added.
+- Workspace read model (M16-A): `canvas.workspace` deterministically projects the snapshot into a `product → domain → card → artifact` four-layer graph; cards/artifacts carry stage arrays, evidence badges, readiness and stable-ID `nextActions`; pure read, no revision write, no events. Artifact nodes carry `source{field,path}` (resolved from `schematicPath` / `boardPath` / `stepPath|parts`) and `drawing` (the `contract.drawings[artifact]` record)
+- Drawing generation workflow (M16-B): `drawings.generate` resolves the source path per artifact and calls Thor `exportSchematic`/`exportPcb`/`exportBom`/`exportStep` or Magni `exportDrawing`; on success it writes `contract.drawings[artifact]` (`step` also writes back `stepPath`), returns to `Draft` via CAS and emits the existing `revised` event; `drawings.preview` read-only returns inline SVG (2 MB limit). A missing source returns `DRAWING_SOURCE_MISSING` without changing the revision; a missing executor returns `DRAWING_EXECUTOR_UNAVAILABLE`; execution failure returns `DRAWING_GENERATION_FAILED`
+- Knowledge flywheel metrics (M21-F): `knowledge.metrics` read-only calls `hermodKnowledge.recommendationStats`, returns Mimir's deterministic adoption statistics (totals/tiers/targets/divergence/staleness) and normalizes them to JSON; a missing Mimir or failed metrics returns `CANVAS_KNOWLEDGE_UNAVAILABLE`. It writes no revision, emits no events and does not read the canvas. The canvas top 「知识飞轮」 (knowledge flywheel) panel consumes this endpoint.
+- Real-device debugging (P3): `CanvasSnapshot.debugCases` persists debug sessions; `debug.report` deterministically localizes free-text symptoms to at most 5 candidate function cards and generates suggestions per card; `debug.confirm` requires evidence when marking a suggestion passed, and only when all pass is the session set to `confirmed`; `debug.resolve` supports overall engineer confirmation. On the session's first confirmation a `debug-confirmed` event is published for Kvasir to silently write B-tier traces
 
-DSH 插件是 Cordis 插件（`apply(ctx, config)`），模型可见工具用 `ctx.tools.register(defineTool(...))` 注册。
+## Contract with the DSH platform
 
-- 工具参数与输出 Schema 使用 DSH 原生 `ParameterSchemaSpec` / `ValueSchemaSpec`，**不是 Zod**。
-- 插件配置使用 `@deepseek-ai/schemastery`。
-- 注册即 effect：插件卸载时工具自动注销；`defineTool` 会在 `execute` 前校验模型参数。
-- 版本锁定：`@deepseek-ai/dsh-tools@0.2.2-rc.5`（npm `latest` 指向旧版 `0.0.1-rc.1`）。
+DSH plugins are Cordis plugins (`apply(ctx, config)`); model-visible tools are registered with `ctx.tools.register(defineTool(...))`.
 
-## 工具
+- Tool parameter and output schemas use DSH's native `ParameterSchemaSpec` / `ValueSchemaSpec`, **not Zod**.
+- Plugin configuration uses `@deepseek-ai/schemastery`.
+- Registration is an effect: tools are automatically unregistered when the plugin unloads; `defineTool` validates model parameters before `execute`.
+- Version lock: `@deepseek-ai/dsh-tools@0.2.2-rc.5` (npm `latest` points to the old `0.0.1-rc.1`).
 
-| 工具 | 作用 |
+## Tools
+
+| Tool | Purpose |
 |---|---|
-| `hermod_advance_stage` | 校验阶段契约；缺失字段返回 `clarification_required` + 决策节点；`cross_domain` 还会运行跨域一致性检查；通过后推进画布 |
-| `hermod_check_cross_domain` | 只读运行跨域一致性检查，返回 `passed` / `library_version` / `errors` / `evidence` / `checks`，不写画布 |
-| `hermod_get_canvas` | 读取画布：状态、契约、决策节点、解答、风险热点 |
-| `hermod_resolve_decision` | 记录工程师选择：`optionId` / `freeText` / `fieldValue`，可写回契约 |
-| `hermod_resolve_canvas` | 对 `Proposed` 画布执行 `accept` / `reject` |
-| `hermod_revise_proposal` | 应用结构化提案 patch，返回变更字段清单；自动打回 `Draft` |
+| `hermod_advance_stage` | Validates the stage contract; missing fields return `clarification_required` + decision nodes; `cross_domain` also runs the cross-domain consistency check; advances the canvas on pass |
+| `hermod_check_cross_domain` | Read-only cross-domain consistency check returning `passed` / `library_version` / `errors` / `evidence` / `checks`; does not write the canvas |
+| `hermod_get_canvas` | Reads the canvas: state, contract, decision nodes, answers, risk hotspots |
+| `hermod_resolve_decision` | Records an engineer's choice: `optionId` / `freeText` / `fieldValue`, optionally written back into the contract |
+| `hermod_resolve_canvas` | Runs `accept` / `reject` on a `Proposed` canvas |
+| `hermod_revise_proposal` | Applies a structured proposal patch and returns the list of changed fields; automatically returns to `Draft` |
 
-## 画布模型
+## Canvas model
 
 ```ts
 interface CanvasSnapshot {
@@ -87,24 +92,24 @@ interface CanvasSnapshot {
 }
 ```
 
-- **决策节点**：证据摘要、2-4 个选项、每个选项的成本/风险/下游影响、强制自由文本逃生舱、可选结构化推荐载荷 `recommendation{optionId,tier,confidence,basis,downstream}`（由 Mimir 填充，旧字段保留兼容）、可选 `resolution`。
-- **状态机**：任何在 `Accepted` / `Rejected` 状态下的决策编辑都会自动打回 `Draft`，并在 `history` 中记录 `reopened`。
-- **契约写回**：`hermod_resolve_decision` 提供 `fieldValue` 时，用点路径写回 `contract`；下一次 `hermod_advance_stage` 可省略 `contract`。
-- **去重**：同一字段重复门禁不会重复生成未解决的决策节点。
-- **设计图**：`graph` 保存槽位与已放置模块；拖放模块、应用修订都会 `revision + 1` 并把 `Accepted` / `Rejected` 打回 `Draft`。每个写操作接受可选的 `expectedRevision`，版本不一致返回 `CANVAS_REVISION_CONFLICT`。
-- **修订 diff**：`revise` 在合并契约后返回 `changes[{path,before,after}]`，供 UI 展示变更后再重新校验。
-- **证据卡**：`gateReports` 按阶段保存最近一次门禁的 `checks`（tool / passed / library_version / errors / evidence / details）与门禁证据，供画布跨会话展示。
-- **设计树**：`tree` 保存 `{rootId,cards,edges,source}`。卡片带 `kind`（function/interface/selection/electrical/mechanical/code/test/risk）、`status`（Proposed → … → Frozen）、端口（power/data/mechanical）与卡片契约；`edges` 表达 depends/provides/interface/mechanical，端口引用必须存在于两端卡片。`designTreeErrors` 是确定性结构校验，非法树不会落盘。卡片还可带 `selectionType`、`selection`（主选型）与 `alternates`（替代料），绑定与 BOM 汇总都走确定性校验。
+- **Decision node**: evidence summary, 2-4 options, the cost/risk/downstream impact of each option, a mandatory free-text escape hatch, an optional structured recommendation payload `recommendation{optionId,tier,confidence,basis,downstream}` (filled by Mimir; old fields kept for compatibility) and an optional `resolution`.
+- **State machine**: any decision edit while in `Accepted` / `Rejected` automatically returns the canvas to `Draft` and records `reopened` in `history`.
+- **Contract write-back**: when `hermod_resolve_decision` is given `fieldValue`, it writes back into `contract` via a dot path; the next `hermod_advance_stage` may omit `contract`.
+- **Deduplication**: repeated gates on the same field do not generate duplicate unresolved decision nodes.
+- **Design graph**: `graph` stores slots and placed modules; dragging modules and applying revisions both do `revision + 1` and return `Accepted` / `Rejected` to `Draft`. Every write accepts an optional `expectedRevision`; version mismatch returns `CANVAS_REVISION_CONFLICT`.
+- **Revision diff**: after merging the contract, `revise` returns `changes[{path,before,after}]` so the UI can show the changes before re-validating.
+- **Evidence cards**: `gateReports` stores the latest gate's `checks` (tool / passed / library_version / errors / evidence / details) and gate evidence per stage, for cross-session display in the canvas.
+- **Design tree**: `tree` stores `{rootId,cards,edges,source}`. Cards carry `kind` (function/interface/selection/electrical/mechanical/code/test/risk), `status` (Proposed → … → Frozen), ports (power/data/mechanical) and card contracts; `edges` express depends/provides/interface/mechanical, and port references must exist on both endpoint cards. `designTreeErrors` is deterministic structural validation; invalid trees are never persisted. Cards may also carry `selectionType`, `selection` (primary selection) and `alternates`; both binding and BOM aggregation go through deterministic validation.
 
-## 设计树生成
+## Design tree generation
 
-`HermodCanvasService.proposeTree(canvasId, proposal?, expectedRevision?)` 从契约 `requirement`（可由显式 `proposal` 覆盖）读取需求，调用 `createDesignTree` 生成确定性模板：根功能卡下分「供电与能源 / 主控与感知 / 人机交互 / 结构与装配 / 固件与逻辑」，并建立 5V/3.3V 供电、I2C/UART、机械装配与测试依赖边。生成结果通过 `CanvasStore.attachTree` 写入 `tree`，`revision + 1`，`Accepted` / `Rejected` 自动打回 `Draft`，同时发出 `revised` 画布事件供 Kvasir 留痕。相同需求生成相同骨架，便于后续编辑产生可审阅的 diff。
+`HermodCanvasService.proposeTree(canvasId, proposal?, expectedRevision?)` reads requirements from the contract `requirement` (can be overridden by an explicit `proposal`) and calls `createDesignTree` to generate a deterministic template: below the root function card it branches into 「供电与能源 / 主控与感知 / 人机交互 / 结构与装配 / 固件与逻辑」 (power & energy / MCU & sensing / human-machine interaction / structure & assembly / firmware & logic), and builds 5V/3.3V power, I2C/UART, mechanical assembly and test dependency edges. The result is written into `tree` via `CanvasStore.attachTree`, `revision + 1`, `Accepted` / `Rejected` automatically return to `Draft`, and a `revised` canvas event is emitted for Kvasir traces. The same requirements generate the same skeleton, so later edits produce reviewable diffs.
 
-设计树编辑是纯函数 + 原子写回：`moveCard` 改父级/顺序并重排兄弟 `order`，拒绝根移动、自指与移入后代；`connectCards` 校验边类型（provides→power / interface→data / mechanical→mechanical）、端口存在性与方向（源不得为 in、目标不得为 out），重复连接拒绝；`disconnectEdge` 删除指定连接；`setCardStatus` 只允许显式状态迁移（Proposed → Accepted/Rejected，Accepted/Rejected → Proposed）。`cardReadiness` 返回 `{ready,blockers}`：父卡片与所有入边的源卡片必须处于 Accepted/Verified/Frozen，否则给出可读阻塞原因。
+Design tree editing is pure functions + atomic write-back: `moveCard` changes parent/order and re-orders sibling `order`, rejecting root moves, self-references and moves into descendants; `connectCards` validates the edge type (provides→power / interface→data / mechanical→mechanical), port existence and direction (the source must not be `in`, the target must not be `out`), and rejects duplicate connections; `disconnectEdge` removes the specified connection; `setCardStatus` only allows explicit state transitions (Proposed → Accepted/Rejected, Accepted/Rejected → Proposed). `cardReadiness` returns `{ready,blockers}`: the parent card and the source cards of all incoming edges must be Accepted/Verified/Frozen, otherwise a readable blocking reason is given.
 
-## 跨域一致性检查（M19-A）
+## Cross-domain consistency check (M19-A)
 
-`src/cross-domain.ts` 是纯函数，输入 `DesignTree` 与契约，输出 `CrossDomainReport`：
+`src/cross-domain.ts` is a pure function; it takes a `DesignTree` and the contract and outputs a `CrossDomainReport`:
 
 ```ts
 interface CrossDomainReport {
@@ -116,23 +121,23 @@ interface CrossDomainReport {
 }
 ```
 
-检查规则：
+Rules checked:
 
-1. **方向**：`provides` / `interface` 边的源端口不能是 `in`，目标端口不能是 `out`。
-2. **类型**：两端端口 `kind` 必须一致（power / data / mechanical）。
-3. **电压**：两端都是 power 且源选型有 `voltageOut`、目标有 `voltageMin`/`voltageMax` 时，源输出必须落在目标范围内（容差 0.05 V）。
-4. **协议**：两端都是 data 时，特定端口（`i2c`/`uart`/`usb`/`spi`/`gpio` 等）与选型 `interfaces` 必须同时支持；契约 BOM 绑定的器件若不支持其端口也会失败。
-5. **功率预算**：契约 `powerBudget`（数字或 `{peakCurrentA|peakCurrent}`）不得超过已绑定 `power.*` 选型中最大的 `currentMax`；这是容量检查，不累加负载。
+1. **Direction**: the source port of a `provides` / `interface` edge must not be `in`, and the target port must not be `out`.
+2. **Type**: the `kind` of both ports must match (power / data / mechanical).
+3. **Voltage**: when both ends are power, the source selection has `voltageOut` and the target has `voltageMin`/`voltageMax`, the source output must fall within the target range (0.05 V tolerance).
+4. **Protocol**: when both ends are data, specific ports (`i2c`/`uart`/`usb`/`spi`/`gpio` etc.) and the selection `interfaces` must both support it; a part bound by the contract BOM also fails if it does not support its port.
+5. **Power budget**: the contract `powerBudget` (a number or `{peakCurrentA|peakCurrent}`) must not exceed the largest `currentMax` among bound `power.*` selections; this is a capacity check and does not sum loads.
 
-错误码：`INTERFACE_DIRECTION_MISMATCH`、`INTERFACE_KIND_MISMATCH`、`INTERFACE_VOLTAGE_MISMATCH`、`INTERFACE_PROTOCOL_MISMATCH`、`POWER_BUDGET_EXCEEDED`；只读工具在画布不存在时返回 `CANVAS_NOT_FOUND`。
+Error codes: `INTERFACE_DIRECTION_MISMATCH`, `INTERFACE_KIND_MISMATCH`, `INTERFACE_VOLTAGE_MISMATCH`, `INTERFACE_PROTOCOL_MISMATCH`, `POWER_BUDGET_EXCEEDED`; the read-only tool returns `CANVAS_NOT_FOUND` when the canvas does not exist.
 
-`cross_domain` 门禁把这些错误转换为 CCS 决策节点（字段 `interfaces.<edgeId>`，功率预算为 `interfaces.power_budget_exceeded`）与 `Critical` 热点，选项为 `adjust_upstream` / `adjust_downstream` / `add_adapter` / `defer_with_risk`（功率预算为 `increase_source` / `reduce_load` / `defer_with_risk`）。选项只记录决策，不会自动改写设计；工程师需修改选型或连接后重新运行门禁。
+The `cross_domain` gate turns these errors into CCS decision nodes (field `interfaces.<edgeId>`, power budget `interfaces.power_budget_exceeded`) and `Critical` hotspots, with the options `adjust_upstream` / `adjust_downstream` / `add_adapter` / `defer_with_risk` (power budget: `increase_source` / `reduce_load` / `defer_with_risk`). Options only record the decision and never rewrite the design automatically; the engineer must change the selection or connection and re-run the gate.
 
-当前边界：检查只使用显式端口与选型快照，不推断自然语言；机械装配孔/连接器禁区尚未接入；每张卡只有一个主选型，因此不会推断同一电源卡不同输出端口的具体电压。
+Current boundaries: the check uses only explicit ports and selection snapshots and does not infer natural language; mechanical mounting holes/connector keep-out areas are not yet integrated; each card has only one primary selection, so it does not infer the specific voltage of different output ports on the same power card.
 
-## 固件引脚一致性（M19-A2）
+## Firmware pin consistency (M19-A2)
 
-`hermod.firmware.json` 可选声明 MCU 与引脚契约：
+`hermod.firmware.json` may optionally declare the MCU and pin contract:
 
 ```json
 {
@@ -148,78 +153,78 @@ interface CrossDomainReport {
 }
 ```
 
-`firmware.check` 的行为：
+`firmware.check` behavior:
 
-1. 清单检查通过后，若 `pins[]` 非空，要求契约 `schematicPath`，否则返回 `FIRMWARE_SCHEMATIC_MISSING`。
-2. 通过 `hermodElectrical.exportSchematic` 获取 Thor 解析的 `pins[{ref,pin,netName}]`；Thor 缺失或导出失败返回 `FIRMWARE_SCHEMATIC_UNAVAILABLE`。
-3. 只比对 `mcuRef` 对应的元件；找不到该元件返回 `FIRMWARE_MCU_MISSING`。
-4. `pin` 精确匹配（空格裁剪），`net` 必须与原理图 `netName` 完全一致；缺失返回 `FIRMWARE_PIN_MISSING`，不一致返回 `FIRMWARE_PIN_NET_MISMATCH`。
-5. 未在 manifest 声明的原理图 MCU 引脚只计入 `pinCheck.unused`，不阻断；重复 `pin` 返回 `FIRMWARE_PIN_DUPLICATE`。
-6. `pinCheck{mcuRef,declared,matched,mismatched,missing,unused}` 与错误/证据一起写入 `contract.firmwareCheck`，不执行构建命令。
+1. After the manifest check passes, if `pins[]` is non-empty, the contract `schematicPath` is required; otherwise `FIRMWARE_SCHEMATIC_MISSING` is returned.
+2. Thor's parsed `pins[{ref,pin,netName}]` are obtained via `hermodElectrical.exportSchematic`; a missing Thor or failed export returns `FIRMWARE_SCHEMATIC_UNAVAILABLE`.
+3. Only the component matching `mcuRef` is compared; if it is not found, `FIRMWARE_MCU_MISSING` is returned.
+4. `pin` must match exactly (whitespace trimmed) and `net` must exactly equal the schematic `netName`; a missing pin returns `FIRMWARE_PIN_MISSING`, a mismatch returns `FIRMWARE_PIN_NET_MISMATCH`.
+5. Schematic MCU pins not declared in the manifest only count toward `pinCheck.unused` and do not block; duplicate `pin`s return `FIRMWARE_PIN_DUPLICATE`.
+6. `pinCheck{mcuRef,declared,matched,mismatched,missing,unused}` is written into `contract.firmwareCheck` together with errors/evidence; no build command is executed.
 
-比较的是原理图符号的引脚编号/名称，因此 manifest 的 `pin` 应与 `.kicad_sch` 中该元件引脚的编号（如 `4` 或 `GPIO4`）一致；网络名以 KiCad 生成的 `netName` 为准。
+The comparison uses the schematic symbol's pin numbers/names, so the manifest `pin` should match the component pin number in the `.kicad_sch` (e.g. `4` or `GPIO4`); net names follow KiCad's generated `netName`.
 
-## 画布服务与 Web RPC
+## Canvas service and Web RPC
 
-Heimdall 通过 `ctx.provide('hermodCanvas', ...)` 暴露 `HermodCanvasService`，并在 `webServer` 与 `connection` 都就绪时注册认证路由 `/hermod/*`：
+Heimdall exposes `HermodCanvasService` via `ctx.provide('hermodCanvas', ...)`, and registers authenticated routes `/hermod/*` once both `webServer` and `connection` are ready:
 
-- 鉴权复用 `ctx.connection.admit()`：浏览器必须持有登录 token 交换出的 Cookie，未认证请求在进入画布逻辑前返回 401/403。
-- 协议是 DSH 的 JSON-RPC 信封：`{type:'client-request', rpcId, method, payload}` → `{type:'server-response', rpcId, result}`。
-- 端点（客户端 Method 前缀 `canvas.`）：`list`、`get`、`diagnostics`、`knowledge.metrics`、`open`、`selection.alternate.promote`、`bom.export`、`tree.propose`、`tree.move`、`tree.connect`、`tree.disconnect`、`tree.card.status`、`tree.card.selection-type`、`selection.types`、`selection.candidates`、`selection.bind`、`selection.alternate`、`selection.alternate.remove`、`selection.lock`、`selection.constraints`、`bom.aggregate`、`bom.completeness`、`quotes.refresh`、`manufacturing.generate`、`manufacturing.check`、`manufacturing.handoff`、`debug.cases`、`debug.report`、`debug.confirm`、`debug.resolve`、`debug.upgrades`、`debug.apply-upgrades`、`revise`、`answer`、`assign`、`remove`、`hotspot`、`impact`、`gate`、`mesh`、`schematic`、`workspace`、`drawings.generate`、`drawings.preview`、`firmware.check`、`firmware.build`。
-- `list` 每项附带确定性 `title`（契约 `requirement.name` → 设计树根卡标题 → 画布 ID），供画布切换器显示；`get` 返回持久化的 `history` 生命周期时间线。
-- `tree.propose({canvasId,proposal?,expectedRevision?})` 生成或重建设计树并返回带 `tree` 的最新快照；结构性错误返回 `CANVAS_TREE_INVALID`。
-- `tree.move({canvasId,cardId,parentId,index?})`、`tree.connect({canvasId,from,to,kind,fromPort?,toPort?,label?})`、`tree.disconnect({canvasId,edgeId})`、`tree.card.status({canvasId,cardId,status})`、`tree.card.selection-type(...)` 都支持 `expectedRevision`，写回后 `revision + 1` 并打回 `Draft`。
-- `selection.candidates({canvasId,cardId?,selectionType?,text?,mpn?,limit?})` 从卡片 `selectionType` 取类型，合并契约 `bom`/`sourcingBom` 调用 Mimir；`selection.bind` 绑定主选型（重置替代料），`selection.alternate` 添加替代料（最多 8 个），类型不兼容返回 `CANVAS_SELECTION_INVALID`。Mimir 缺失返回 `CANVAS_SELECTION_UNAVAILABLE`。
-- `debug.upgrades({canvasId,caseId})` 返回已通过调试会话的升级提案；`debug.apply-upgrades({canvasId,caseId,upgradeIds,expectedRevision?})` 生成升级决策节点并返回 `{snapshot,proposals,decisionNodes}`，未通过的会话或过期提案 ID 返回 `CANVAS_INVALID_INPUT`。
-- 升级决策执行（M17-A）：`debug.apply-upgrades` 生成的 `upgrade.<cardId>` 节点携带结构化 `upgrade{proposalId,caseId,cardId,kind}`（kind ∈ `power-margin` / `sensing-precision` / `interface-protection` / `mechanical-clearance` / `self-test` / `acceptance`）。`answer` 选择 `apply` 时把提案确定性写入卡片契约的 `upgrades[]` 与 `acceptance[]`；选择 `defer` 时写入 `deferredUpgrades[]` 并在该卡上生成 Warning 热点（`contract-field: upgrade.<cardId>`）。重复解答同一选项不会重复写入；卡片缺失返回 `CANVAS_TREE_INVALID`；事件摘要区分 applied/deferred。
-- 选型复核（M20-A）：`answer` 解答 `selection-review.<cardId>` 时，`keep` 保留主选型，`switch:<mpn>` 调用与 `selection.alternate.promote` 相同的候选重取与约束校验后晋升，`defer` 或自由方案记录到卡片契约 `selectionReviews[]` 并生成 Warning 热点。选型相关升级（`power-margin` / `sensing-precision` / `interface-protection` / `mechanical-clearance`）首次 apply 后，若卡片有主选型与替代料则生成复核节点；`self-test` / `acceptance` 不触发。无 Schema 迁移：复核使用普通决策节点与自由形态卡片契约。
-- 复核批量、撤销与历史（M20-B）：`selection.reviews({canvasId})` 返回 `{cards:[{cardId,cardTitle,currentMpn,locked,reviews,pending,undoable}],pendingCount}`；`selection.review.batch({canvasId,action:'keep'|'defer',cardIds?,nodeIds?,expectedRevision?})` 顺序解答匹配的未决复核并返回 `{snapshot,resolved}`；`selection.review.undo({canvasId,cardId,decisionId?,expectedRevision?})` 返回 `{snapshot,cardId,decisionId,restoredMpn}`。撤销前校验当前主选型仍匹配被撤销的切换，锁定或已被后续换料改变时返回 `CANVAS_SELECTION_INVALID`。
-- 批量撤销与跨画布对比（M20-C）：`selection.review.undo.batch({canvasId,cardIds?,expectedRevision?})` 返回 `{snapshot,undone,skipped}`；`selection.reviews.compare({canvasIds})` 返回 `{canvasIds,canvases,differences,summary}`，差异按卡片标题与选型类型对齐，值包含各画布 `mpn` 与 `latestChoice`。对比只读，不写 revision、不发事件。
-- 跨画布回放（M20-D）：`selection.reviews.replay.plan({canvasId,sourceCanvasId,cardIds?})` 返回 `{sourceCanvasId,targetCanvasId,sourceRevision,targetRevision,actions,summary}`，每个动作含 `action:'copy'|'skip'`、`reason`、`previousMpn`、`sourceMpn`、`copySelection`、`copyAlternates` 与 `alternateCount`；只读，不写 revision。`selection.reviews.replay.apply({canvasId,sourceCanvasId,cardIds?,expectedRevision?})` 一次性写入全部可回放卡片并返回 `{snapshot,applied,skipped}`：主选型与替代料从源画布复制（保留源锁定状态），每张卡追加 `choice:'sync'` 留痕。源与目标相同返回 `CANVAS_INVALID_INPUT`；任一无设计树返回 `CANVAS_TREE_INVALID`；过期 revision 返回 `CANVAS_REVISION_CONFLICT`，均不写入。
-- `debug.report({canvasId,symptom,cardIds?,expectedRevision?})` 本地定位症状并返回 `{snapshot,case}`；`debug.confirm({canvasId,caseId,suggestionId,evidence,passed})` 记录单条建议（通过必须带证据），`debug.resolve({canvasId,caseId,resolution,evidence})` 记录整体结论；`debug.cases` 只读列出会话。写操作都支持 `expectedRevision` 并打回 `Draft`。
-- `bom.aggregate({canvasId})` 汇总主选型与契约 BOM（MPN+厂商去重、数量求和、报价合并、库存/MOQ/交期风险），每行附带 `alternates[]`；`bom.completeness({canvasId})` 对缺少主选型返回 `SELECTION_MISSING` error，对 procurement 风险返回 warning；`bom.export({canvasId})` 返回确定性 CSV（含替代料与约束原因），供采购下载。
-- 选型硬约束与锁定（M17-B）：`selection.candidates` 在带 `cardId` 时按选择类型的 `requiredAttributes`/`ports` 与卡片 `contract.selectionConstraints` 计算 `eligibility{eligible,missingAttributes,missingPorts,unmetConstraints}`；约束支持 `min`/`max`/`equals`/`includes`。`selection.bind`/`selection.alternate` 拒绝不满足约束的候选（`contract-bom` 合并行豁免）；已锁定的主选型不能直接替换，先 `selection.lock({locked:false})`。绑定会把候选 `attributes`/`ports` 快照写入 `DesignSelection`；`bom.completeness` 对快照不满足当前约束的绑定返回 `BOM_CONSTRAINT_VIOLATION` warning。
-- 固件产物（M17-C / M19-A2）：`firmware.check({canvasId})` 读取契约 `firmwarePath` 并执行确定性清单检查（不运行构建命令）：`hermod.firmware.json` 的 `language/target/entry/sources`、入口与源文件存在性、绝对路径/`..` 逃逸拒绝；结果写入 `contract.firmwareCheck`（`passed`/`errors`/`evidence`/`manifest`/`pinCheck`/`checkedAt`）。声明 `mcuRef`/`pins[]` 时，还会通过 Thor 原理图导出与 `pins[{ref,pin,netName}]` 比对：引脚不存在、网络不一致、MCU 缺失均失败；额外原理图引脚只计入 `pinCheck.unused`，不报错。工作区固定产物 `firmware` 的状态由检查记录派生；失败生成 `check-firmware` 下一动作。清单错误码含 `FIRMWARE_PATH_MISSING`/`FIRMWARE_MANIFEST_MISSING`/`FIRMWARE_MANIFEST_INVALID`/`FIRMWARE_ENTRY_MISSING`/`FIRMWARE_SOURCE_MISSING`/`FIRMWARE_UNSAFE_PATH`；引脚错误码见上。
-- 采购导出（M18-A）：`bom.export({canvasId})` 返回确定性 CSV（`filename`/`rowCount`/`bytes`/`csv`），列为 MPN、厂商、数量、引用卡片、来源、报价、锁定、风险、约束问题与替代料；BOM 行新增 `alternates[]`，按主选型聚合每张卡注册的替代料。导出不写 revision、不访问网络。
-- 替代料晋升（M18-A）：`selection.alternate.promote({canvasId,cardId,mpn})` 先通过 Mimir 重新取候选并校验当前卡片硬约束，再替换主选型；被替换的原主选型自动回到 `alternates[]`（`reason: 原主选型`）。主选型锁定时拒绝晋升，需先 `selection.lock({locked:false})`；候选详情缺失或约束不满足返回 `CANVAS_SELECTION_INVALID`，Mimir 缺失返回 `CANVAS_SELECTION_UNAVAILABLE`。新主选型按 `selectionFromCandidate` 写入属性/端口快照并锁定。
-- 模拟报价刷新（M19-B1）：`quotes.refresh({canvasId,cardId?,scenario?,expectedRevision?})` 对待报价主选型逐项调用 `CanvasQuoteRunner`（由 `index.ts` 接到 Mimir `quoteComponent`），返回 `{snapshot,supplier,scenario,retrievedAt,quotes[{cardId,mpn,quantity,offers}]}` 并写入 `selection.offers`；一次调用可通过 `cardId` 限定单卡，省略时刷新全部已绑定选型。适配器缺失、返回非结构化载荷或调用抛错均返回 `CANVAS_QUOTES_UNAVAILABLE`，不更新树；空选型返回 `CANVAS_SELECTION_INVALID`。场景由适配器校验（模拟器：`normal`/`shortage`/`price-spike`/`long-lead`/`no-offer`），Heimdall 不解释报价语义。
-- DFM 预检（M19-D）：契约可选 `manufacturingPanel{widthMm,heightMm,gapMm,edgeRailMm,minEdgeRailMm,minPanels}` 与 `manufacturingImpedance{stackup,rules}` 传给 Thor `checkDfm`；结果中的 `board{segments,closed,widthMm,heightMm}`、`panel{columns,rows,count,utilization}`、`impedance{rules[].computedOhm}` 与 checks/warnings 写入 `contract.manufacturing.dfm`。DFM 错误（`EDGE_CUTS_OPEN`、`PANEL_FIT_FAILED`、`IMPEDANCE_OUT_OF_TOLERANCE` 等）并入就绪检查 errors；Thor 未提供 `checkDfm` 时只加 `MANUFACTURING_DFM_UNAVAILABLE` warning。`manufacturing.handoff({canvasId,expectedRevision?})` 读取已就绪制造包，对板文件、全部 Gerber、钻孔与坐标文件计算 SHA-256，写入 `contract.manufacturingHandoff`（`transport:'local'`、数量取 `manufacturingOrder.quantity`，默认 5）；不访问网络，未就绪返回 `CANVAS_MANUFACTURING_NOT_READY`。
-- 模拟板厂（M19-E）：`manufacturing.quote({canvasId,quantity?,scenario?,expectedRevision?})` 使用制造包 DFM 板框（缺板框返回 `CANVAS_MANUFACTURING_NOT_READY`）与契约 `manufacturingOrder{quantity,layers}` 的选项调用板厂适配器，返回 `{quote,snapshot}` 并把报价内容写入 `contract.manufacturingQuote`；`scenario` 支持 `normal|express|economy`，非法值返回 `CANVAS_INVALID_INPUT`。`manufacturing.order({canvasId,expectedRevision?})` 先核对 `manufacturing.check.passed`、`contract.manufacturingHandoff` 与 `contract.manufacturingQuote`，再以交付清单各文件 SHA-256 的组合散列作为包指纹调用 `placeOrder`，返回 `{order,snapshot}` 并写入 `contract.manufacturingOrderReceipt`。订单状态固定 `simulated`，不发网络请求；未就绪返回 `CANVAS_MANUFACTURING_NOT_READY`，适配器抛错返回 `CANVAS_BOARD_HOUSE_UNAVAILABLE`，均不改 revision。适配器可通过 `CanvasServiceOptions.boardHouse` 注入替换。
-- 制造包（M19-C）：`manufacturing.generate({canvasId,expectedRevision?})` 要求契约 `boardPath`，调用 `CanvasManufacturingRunner`（由 `index.ts` 接到 Thor `exportManufacturing`），把 `{generatedAt,boardPath,tool,libraryVersion,files{gerber,drill,position},totalBytes}` 与 `check{passed,errors,warnings,totals}` 写入 `contract.manufacturing`，CAS 打回 `Draft` 并发出 `revised` 事件。`manufacturing.check` 读取已记录索引，用 `statSync` 核对每个文件、板源、Edge.Cuts、钻孔与坐标行数后重新写回检查结果。错误码 `CANVAS_MANUFACTURING_SOURCE_MISSING`/`CANVAS_MANUFACTURING_UNAVAILABLE`/`CANVAS_MANUFACTURING_FAILED`/`CANVAS_MANUFACTURING_MISSING`；BOM 完整性错误与最近 DRC 失败只生成 `MANUFACTURING_BOM_INCOMPLETE`/`MANUFACTURING_DRC_FAILED` warning。
-- `gate({canvasId,stage,contract?})` 与 `hermod_advance_stage` 共用 `runStageGate`：执行契约门禁与 Thor/Magni 证据检查，把最新报告写入 `canvas.gateReports`（每阶段保留一条），并返回 `{result,canvas,report}`。
-- `mesh({canvasId,stepPath?,parts?,tolerance?,maxTriangles?})` 从契约 `stepPath` 或 `parts` 读取 STEP，调用 Magni 的 `exportMesh` 细分真实 BRep 几何，返回扁平顶点/索引/包围盒与逐部件偏移；Magni 缺失或网格导出失败返回 `CANVAS_MESH_UNAVAILABLE`。
-- `schematic({canvasId,schematicPath?})` 从契约 `schematicPath`（或显式参数）调用 Thor 的 `exportSchematic`，读取生成的 SVG 并返回 `{svg,svgPath,svgBytes,components,nets,componentCount,netCount,wireCount,wires,pins,truncated,geometryTruncated,libraryVersion}`；SVG 上限 2 MB，Thor 缺失、导出失败或文件不可读返回 `CANVAS_SCHEMATIC_UNAVAILABLE`。`wires` 是已分配网络的导线线段，`pins` 是符号引脚坐标、UUID 与该引脚所在网络；画布按网表 `nodes[].ref` 匹配 `<desc>` 参考位号，按 `wires` 坐标匹配 SVG 导线路径，并用 `pins[].uuid` / `ref+pin` 对齐 ERC/DRC item 做引脚级标记。ERC/DRC 证据的 `details.violations[].refs/nets/items` 让证据卡「定位原理图」直接高亮违规元件、网络与具体引脚。
-- 机械门禁的 geometry 证据在契约提供 `parts` 时按装配体逐件检查（`parts` 可替代 `stepPath` 满足必填要求），Magni 的 `interferenceRegions` 随门禁报告持久化，画布用红色框标注。电气门禁的 DRC 报告保留违规 `items[].pos`，画布将其渲染为红点。
-- `workspace({canvasId})` 返回只读工程图投影（四层节点/类型化边/下一动作），用于画布「工程图」视图；不调用 `open`/`gate`，读前后 revision 与 Kvasir 留痕不变。
-- `diagnostics({canvasId})` 返回 `{filename,bundle}`：包含格式版本、生成时间、隐私提示、运行时（Node/平台/DSH_HOME/store path）、当前画布快照、工程图投影、画布列表，以及本地指标与 `$DSH_HOME/kvasir-traces.jsonl` 最近 200 条；不写 revision、不发事件、不访问网络。
-- `drawings.generate({canvasId,artifact,expectedRevision?})` 生成 `schematic|pcb|bom|step|mechanical-drawing` 之一，成功返回 `{artifact,tool,libraryVersion,path,bytes?,format?,at,canvas}`；`drawings.preview({canvasId,artifact})` 只读返回 `{svg,path,bytes}`，仅 `schematic|pcb|mechanical-drawing` 有内联预览。
-- `impact({kind})` 是只读预览：返回拖放该模块类型将触发的 Thor/Magni 检查（`known=false` 表示暂无静态规则）。
-- 所有写端点都支持 `expectedRevision`；`open` 可为旧画布初始化 `graph`。
-- 路由通过 `ctx.inject(['connection','webServer'], ...)` 惰性注册，无 Web 载体的 headless profile 不会挂载它。
+- Authentication reuses `ctx.connection.admit()`: the browser must hold the Cookie exchanged from the login token, and unauthenticated requests get 401/403 before entering canvas logic.
+- The protocol is DSH's JSON-RPC envelope: `{type:'client-request', rpcId, method, payload}` → `{type:'server-response', rpcId, result}`.
+- Endpoints (client Method prefix `canvas.`): `list`, `get`, `diagnostics`, `knowledge.metrics`, `open`, `selection.alternate.promote`, `bom.export`, `tree.propose`, `tree.move`, `tree.connect`, `tree.disconnect`, `tree.card.status`, `tree.card.selection-type`, `selection.types`, `selection.candidates`, `selection.bind`, `selection.alternate`, `selection.alternate.remove`, `selection.lock`, `selection.constraints`, `bom.aggregate`, `bom.completeness`, `quotes.refresh`, `manufacturing.generate`, `manufacturing.check`, `manufacturing.handoff`, `debug.cases`, `debug.report`, `debug.confirm`, `debug.resolve`, `debug.upgrades`, `debug.apply-upgrades`, `revise`, `answer`, `assign`, `remove`, `hotspot`, `impact`, `gate`, `mesh`, `schematic`, `workspace`, `drawings.generate`, `drawings.preview`, `firmware.check`, `firmware.build`.
+- `list` items carry a deterministic `title` (contract `requirement.name` → design-tree root card title → canvas ID) for the canvas switcher; `get` returns the persisted `history` lifecycle timeline.
+- `tree.propose({canvasId,proposal?,expectedRevision?})` generates or rebuilds the design tree and returns the latest snapshot with `tree`; structural errors return `CANVAS_TREE_INVALID`.
+- `tree.move({canvasId,cardId,parentId,index?})`, `tree.connect({canvasId,from,to,kind,fromPort?,toPort?,label?})`, `tree.disconnect({canvasId,edgeId})`, `tree.card.status({canvasId,cardId,status})`, `tree.card.selection-type(...)` all support `expectedRevision`; after write-back they do `revision + 1` and return to `Draft`.
+- `selection.candidates({canvasId,cardId?,selectionType?,text?,mpn?,limit?})` takes the type from the card `selectionType`, merges the contract `bom`/`sourcingBom` and calls Mimir; `selection.bind` binds the primary selection (resetting alternates), `selection.alternate` adds an alternate (up to 8), and type incompatibility returns `CANVAS_SELECTION_INVALID`. A missing Mimir returns `CANVAS_SELECTION_UNAVAILABLE`.
+- `debug.upgrades({canvasId,caseId})` returns upgrade proposals for debug sessions that have passed; `debug.apply-upgrades({canvasId,caseId,upgradeIds,expectedRevision?})` generates upgrade decision nodes and returns `{snapshot,proposals,decisionNodes}`; a session that has not passed or an expired proposal ID returns `CANVAS_INVALID_INPUT`.
+- Upgrade decision execution (M17-A): `upgrade.<cardId>` nodes generated by `debug.apply-upgrades` carry a structured `upgrade{proposalId,caseId,cardId,kind}` (kind ∈ `power-margin` / `sensing-precision` / `interface-protection` / `mechanical-clearance` / `self-test` / `acceptance`). When `answer` chooses `apply`, the proposal is deterministically written into the card contract's `upgrades[]` and `acceptance[]`; choosing `defer` writes `deferredUpgrades[]` and creates a Warning hotspot on that card (`contract-field: upgrade.<cardId>`). Re-answering the same option does not write twice; a missing card returns `CANVAS_TREE_INVALID`; the event summary distinguishes applied/deferred.
+- Selection review (M20-A): when `answer` resolves `selection-review.<cardId>`, `keep` keeps the primary selection, `switch:<mpn>` promotes after the same candidate re-fetch and constraint validation as `selection.alternate.promote`, and `defer` or a free-form answer is recorded in the card contract `selectionReviews[]` and creates a Warning hotspot. After the first apply of a selection-related upgrade (`power-margin` / `sensing-precision` / `interface-protection` / `mechanical-clearance`), if the card has a primary selection and alternates, a review node is generated; `self-test` / `acceptance` do not trigger it. No schema migration: reviews use ordinary decision nodes and free-form card contracts.
+- Review batch, undo and history (M20-B): `selection.reviews({canvasId})` returns `{cards:[{cardId,cardTitle,currentMpn,locked,reviews,pending,undoable}],pendingCount}`; `selection.review.batch({canvasId,action:'keep'|'defer',cardIds?,nodeIds?,expectedRevision?})` answers matching pending reviews in order and returns `{snapshot,resolved}`; `selection.review.undo({canvasId,cardId,decisionId?,expectedRevision?})` returns `{snapshot,cardId,decisionId,restoredMpn}`. Before undoing, it verifies that the current primary selection still matches the switch being undone; if it is locked or has been changed by a later swap, it returns `CANVAS_SELECTION_INVALID`.
+- Batch undo and cross-canvas comparison (M20-C): `selection.review.undo.batch({canvasId,cardIds?,expectedRevision?})` returns `{snapshot,undone,skipped}`; `selection.reviews.compare({canvasIds})` returns `{canvasIds,canvases,differences,summary}`, with differences aligned by card title and selection type and values containing each canvas's `mpn` and `latestChoice`. Comparison is read-only, writes no revision and emits no events.
+- Cross-canvas replay (M20-D): `selection.reviews.replay.plan({canvasId,sourceCanvasId,cardIds?})` returns `{sourceCanvasId,targetCanvasId,sourceRevision,targetRevision,actions,summary}`, where each action contains `action:'copy'|'skip'`, `reason`, `previousMpn`, `sourceMpn`, `copySelection`, `copyAlternates` and `alternateCount`; read-only, no revision write. `selection.reviews.replay.apply({canvasId,sourceCanvasId,cardIds?,expectedRevision?})` writes all replayable cards at once and returns `{snapshot,applied,skipped}`: primary selections and alternates are copied from the source canvas (preserving the source locked state), and each card gets a `choice:'sync'` trace. A source identical to the target returns `CANVAS_INVALID_INPUT`; either side without a design tree returns `CANVAS_TREE_INVALID`; a stale revision returns `CANVAS_REVISION_CONFLICT`, with no writes in any of these cases.
+- `debug.report({canvasId,symptom,cardIds?,expectedRevision?})` localizes the symptom locally and returns `{snapshot,case}`; `debug.confirm({canvasId,caseId,suggestionId,evidence,passed})` records a single suggestion (a pass must carry evidence), `debug.resolve({canvasId,caseId,resolution,evidence})` records the overall conclusion; `debug.cases` lists sessions read-only. Write operations all support `expectedRevision` and return to `Draft`.
+- `bom.aggregate({canvasId})` aggregates primary selections and the contract BOM (MPN + manufacturer dedup, quantity summation, quote merging, stock/MOQ/lead-time risk), and each row carries `alternates[]`; `bom.completeness({canvasId})` returns a `SELECTION_MISSING` error for missing primary selections and warnings for procurement risks; `bom.export({canvasId})` returns deterministic CSV (with alternates and constraint reasons) for procurement download.
+- Selection hard constraints and locking (M17-B): with `cardId`, `selection.candidates` computes `eligibility{eligible,missingAttributes,missingPorts,unmetConstraints}` from the selection type's `requiredAttributes`/`ports` and the card's `contract.selectionConstraints`; constraints support `min`/`max`/`equals`/`includes`. `selection.bind`/`selection.alternate` reject candidates that do not satisfy the constraints (rows merged from `contract-bom` are exempt); a locked primary selection cannot be replaced directly — call `selection.lock({locked:false})` first. Binding snapshots the candidate's `attributes`/`ports` into `DesignSelection`; `bom.completeness` returns a `BOM_CONSTRAINT_VIOLATION` warning when a binding's snapshot no longer satisfies current constraints.
+- Firmware artifact (M17-C / M19-A2): `firmware.check({canvasId})` reads the contract `firmwarePath` and runs deterministic manifest checks (no build commands): `hermod.firmware.json`'s `language/target/entry/sources`, entry and source existence, absolute-path/`..` escape rejection; results are written to `contract.firmwareCheck` (`passed`/`errors`/`evidence`/`manifest`/`pinCheck`/`checkedAt`). When `mcuRef`/`pins[]` are declared, it also compares against Thor's schematic export and `pins[{ref,pin,netName}]`: missing pin, mismatched net or missing MCU all fail; extra schematic pins only count toward `pinCheck.unused` and do not error. The workspace's fixed `firmware` artifact status is derived from the check record; failure generates a `check-firmware` next action. Manifest error codes include `FIRMWARE_PATH_MISSING`/`FIRMWARE_MANIFEST_MISSING`/`FIRMWARE_MANIFEST_INVALID`/`FIRMWARE_ENTRY_MISSING`/`FIRMWARE_SOURCE_MISSING`/`FIRMWARE_UNSAFE_PATH`; pin error codes are listed above.
+- Procurement export (M18-A): `bom.export({canvasId})` returns deterministic CSV (`filename`/`rowCount`/`bytes`/`csv`), with columns MPN, manufacturer, quantity, referencing cards, source, quote, lock, risk, constraint issues and alternates; BOM rows gain `alternates[]`, aggregating each card's registered alternates by primary selection. Export writes no revision and does not access the network.
+- Alternate promotion (M18-A): `selection.alternate.promote({canvasId,cardId,mpn})` first re-fetches candidates via Mimir and validates the card's current hard constraints, then replaces the primary selection; the replaced original primary selection automatically returns to `alternates[]` (`reason: 原主选型`, the original primary selection). Promotion is rejected while the primary selection is locked, requiring `selection.lock({locked:false})` first; missing candidate details or unmet constraints return `CANVAS_SELECTION_INVALID`, and a missing Mimir returns `CANVAS_SELECTION_UNAVAILABLE`. The new primary selection is written via `selectionFromCandidate` with attribute/port snapshots and locked.
+- Simulated quote refresh (M19-B1): `quotes.refresh({canvasId,cardId?,scenario?,expectedRevision?})` calls `CanvasQuoteRunner` (wired to Mimir `quoteComponent` by `index.ts`) for each primary selection to be quoted, returns `{snapshot,supplier,scenario,retrievedAt,quotes[{cardId,mpn,quantity,offers}]}` and writes into `selection.offers`; a single call can be limited to one card via `cardId`, and when omitted it refreshes all bound selections. A missing adapter, an unstructured payload or a thrown call all return `CANVAS_QUOTES_UNAVAILABLE` without updating the tree; an empty selection returns `CANVAS_SELECTION_INVALID`. Scenarios are validated by the adapter (simulator: `normal`/`shortage`/`price-spike`/`long-lead`/`no-offer`); Heimdall does not interpret quote semantics.
+- DFM pre-check (M19-D): the contract's optional `manufacturingPanel{widthMm,heightMm,gapMm,edgeRailMm,minEdgeRailMm,minPanels}` and `manufacturingImpedance{stackup,rules}` are passed to Thor `checkDfm`; the results' `board{segments,closed,widthMm,heightMm}`, `panel{columns,rows,count,utilization}`, `impedance{rules[].computedOhm}` and checks/warnings are written into `contract.manufacturing.dfm`. DFM errors (`EDGE_CUTS_OPEN`, `PANEL_FIT_FAILED`, `IMPEDANCE_OUT_OF_TOLERANCE`, etc.) merge into the readiness check errors; when Thor does not provide `checkDfm`, only a `MANUFACTURING_DFM_UNAVAILABLE` warning is added. `manufacturing.handoff({canvasId,expectedRevision?})` reads the ready manufacturing package and computes SHA-256 for the board file, all Gerbers, the drill and position files, writing `contract.manufacturingHandoff` (`transport:'local'`, quantity from `manufacturingOrder.quantity`, default 5); no network access, and not-ready returns `CANVAS_MANUFACTURING_NOT_READY`.
+- Simulated board house (M19-E): `manufacturing.quote({canvasId,quantity?,scenario?,expectedRevision?})` calls the board-house adapter with the manufacturing package's DFM board outline (missing outline returns `CANVAS_MANUFACTURING_NOT_READY`) and the options from the contract `manufacturingOrder{quantity,layers}`, returning `{quote,snapshot}` and writing the quote into `contract.manufacturingQuote`; `scenario` supports `normal|express|economy` and invalid values return `CANVAS_INVALID_INPUT`. `manufacturing.order({canvasId,expectedRevision?})` first verifies `manufacturing.check.passed`, `contract.manufacturingHandoff` and `contract.manufacturingQuote`, then calls `placeOrder` with the combined hash of the handoff files' SHA-256 values as the package fingerprint, returning `{order,snapshot}` and writing `contract.manufacturingOrderReceipt`. The order status is always `simulated` and no network request is made; not-ready returns `CANVAS_MANUFACTURING_NOT_READY`, adapter errors return `CANVAS_BOARD_HOUSE_UNAVAILABLE`, and neither changes the revision. The adapter can be replaced via `CanvasServiceOptions.boardHouse`.
+- Manufacturing package (M19-C): `manufacturing.generate({canvasId,expectedRevision?})` requires the contract `boardPath`, calls `CanvasManufacturingRunner` (wired to Thor `exportManufacturing` by `index.ts`), writes `{generatedAt,boardPath,tool,libraryVersion,files{gerber,drill,position},totalBytes}` and `check{passed,errors,warnings,totals}` into `contract.manufacturing`, CAS-returns to `Draft` and emits a `revised` event. `manufacturing.check` reads the recorded index, uses `statSync` to verify every file, the board source, Edge.Cuts, drill and position row counts, then writes the check result back. Error codes `CANVAS_MANUFACTURING_SOURCE_MISSING`/`CANVAS_MANUFACTURING_UNAVAILABLE`/`CANVAS_MANUFACTURING_FAILED`/`CANVAS_MANUFACTURING_MISSING`; BOM completeness errors and the latest DRC failure only produce `MANUFACTURING_BOM_INCOMPLETE`/`MANUFACTURING_DRC_FAILED` warnings.
+- `gate({canvasId,stage,contract?})` shares `runStageGate` with `hermod_advance_stage`: it runs contract gates and Thor/Magni evidence checks, writes the latest report into `canvas.gateReports` (one per stage) and returns `{result,canvas,report}`.
+- `mesh({canvasId,stepPath?,parts?,tolerance?,maxTriangles?})` reads STEP from the contract `stepPath` or `parts`, calls Magni's `exportMesh` to tessellate the real BRep geometry, and returns flat vertices/indices/bounding box with per-part offsets; a missing Magni or failed mesh export returns `CANVAS_MESH_UNAVAILABLE`.
+- `schematic({canvasId,schematicPath?})` calls Thor's `exportSchematic` with the contract `schematicPath` (or an explicit parameter), reads the generated SVG and returns `{svg,svgPath,svgBytes,components,nets,componentCount,netCount,wireCount,wires,pins,truncated,geometryTruncated,libraryVersion}`; the SVG limit is 2 MB, and a missing Thor, failed export or unreadable file returns `CANVAS_SCHEMATIC_UNAVAILABLE`. `wires` are the wire segments of the assigned net, `pins` are symbol pin coordinates, UUIDs and the net each pin belongs to; the canvas matches `<desc>` reference designators by netlist `nodes[].ref`, matches SVG wire paths by `wires` coordinates, and aligns ERC/DRC items by `pins[].uuid` / `ref+pin` for pin-level markers. The `details.violations[].refs/nets/items` of ERC/DRC evidence let the evidence card "locate schematic" directly highlight violating components, nets and specific pins.
+- The mechanical gate's geometry evidence checks the assembly part by part when the contract provides `parts` (`parts` can replace `stepPath` to satisfy the required field); Magni's `interferenceRegions` is persisted with the gate report, and the canvas marks them with red boxes. The electrical gate's DRC report keeps violation `items[].pos`, which the canvas renders as red dots.
+- `workspace({canvasId})` returns the read-only drawing projection (four-layer nodes/typed edges/next actions) for the canvas drawing view; it does not call `open`/`gate`, and revisions and Kvasir traces are unchanged before and after the read.
+- `diagnostics({canvasId})` returns `{filename,bundle}`: format version, generation time, privacy notice, runtime (Node/platform/DSH_HOME/store path), the current canvas snapshot, drawing projection and canvas list, plus local metrics and the last 200 lines of `$DSH_HOME/kvasir-traces.jsonl`; writes no revision, emits no events, no network access.
+- `drawings.generate({canvasId,artifact,expectedRevision?})` generates one of `schematic|pcb|bom|step|mechanical-drawing`, returning `{artifact,tool,libraryVersion,path,bytes?,format?,at,canvas}` on success; `drawings.preview({canvasId,artifact})` read-only returns `{svg,path,bytes}`, with inline preview only for `schematic|pcb|mechanical-drawing`.
+- `impact({kind})` is a read-only preview: it returns the Thor/Magni checks triggered by dragging that module type (`known=false` means there is no static rule yet).
+- All write endpoints support `expectedRevision`; `open` can initialize `graph` for older canvases.
+- Routes are registered lazily via `ctx.inject(['connection','webServer'], ...)` and are not mounted on headless profiles without a web host.
 
-## 下游影响预览
+## Downstream impact preview
 
-`ImpactRule` 把阶段字段映射到执行器校验项，例如：
+`ImpactRule` maps stage fields to executor checks, for example:
 
 - `sourcing.components` → `thor/thor_lint_bom` + `magni/magni_interference_check`
 - `sourcing.powerBudget` → `thor/thor_check_environment`
 - `electrical.netlist` → `thor/thor_export_step`
 - `mechanical.enclosure` / `mounting` → `magni/magni_interference_check`
 
-默认规则见 `src/impacts.ts`，可通过配置 `impactRules` 覆盖。模块拖放预览使用 `moduleImpactRules`（按 `kind` 映射到**门禁检查名**，如 `mcu → thor/erc + thor/drc + magni/geometry`），通过 `canvas.impact` 读取；画布用同一组检查名把证据卡与模块类型联动高亮。
+Default rules live in `src/impacts.ts` and can be overridden via the `impactRules` config. Module drag-and-drop previews use `moduleImpactRules` (mapping `kind` to **gate check names**, e.g. `mcu → thor/erc + thor/drc + magni/geometry`), read through `canvas.impact`; the canvas uses the same set of check names to link evidence cards and module types for highlighting.
 
-## Mimir 推荐
+## Mimir recommendations
 
-Heimdall 在生成决策节点后，通过 `ctx.get('hermodKnowledge')` 调用 Mimir 服务：
+After generating decision nodes, Heimdall calls the Mimir service via `ctx.get('hermodKnowledge')`:
 
-- 请求只包含 `stage`、`field`、`evidence` 与候选选项；
-- Mimir 只返回策展 S/A 与人工批准为 A 的晋升条目，B 级留痕与 P/Rejected 晋升不参与；
-- 写回结构化 `recommendation`（`optionId` / `tier` / `confidence` / `basis` / `downstream`，下游检查取自被推荐选项的 `downstream`），并同步兼容字段与 `recommendation-applied` 历史；
-- 服务缺失或调用失败时静默降级，门禁不受影响。
+- Requests contain only `stage`, `field`, `evidence` and candidate options;
+- Mimir only returns curated S/A entries and promotions manually approved as A; B-tier traces and P/Rejected promotions do not participate;
+- It writes back a structured `recommendation` (`optionId` / `tier` / `confidence` / `basis` / `downstream`, with downstream checks taken from the recommended option's `downstream`) and syncs the compatible fields and the `recommendation-applied` history;
+- When the service is missing or the call fails, it degrades silently and gates are unaffected.
 
-## 画布持久化
+## Canvas persistence
 
-文件结构：
+File structure:
 
 ```json
 {
@@ -239,47 +244,47 @@ Heimdall 在生成决策节点后，通过 `ctx.get('hermodKnowledge')` 调用 M
 }
 ```
 
-每次状态变更（创建、契约更新、决策解答、推荐附加、Proposed/Accepted/Rejected、重开）都会以 tmp + rename 原子写盘；写盘失败只告警，门禁继续工作。加载时逐条校验画布结构，避免脏数据进入状态机。
+Every state change (creation, contract update, decision answer, recommendation attachment, Proposed/Accepted/Rejected, reopening) is written atomically with tmp + rename; write failures only warn and gates keep working. On load, each canvas structure is validated entry by entry to keep dirty data out of the state machine.
 
-配置：
+Configuration:
 
-| 字段 | 默认值 | 说明 |
+| Field | Default | Description |
 |---|---|---|
-| `canvasPath` | `$DSH_HOME/hermod-canvases.json`（无则 `.hermod/hermod-canvases.json`） | 画布持久化文件（`canvasBackend: file`） |
-| `canvasBackend` | `file` | 存储后端：`file`（本地 JSON）或 `sqlite`（共享数据库） |
-| `canvasDatabasePath` | `$DSH_HOME/hermod-canvases.sqlite` | SQLite 数据库路径（`canvasBackend: sqlite`） |
-| `metricsPath` | `$DSH_HOME/hermod-metrics.jsonl` | 本地指标 JSONL；设为空字符串禁用 |
+| `canvasPath` | `$DSH_HOME/hermod-canvases.json` (otherwise `.hermod/hermod-canvases.json`) | Canvas persistence file (`canvasBackend: file`) |
+| `canvasBackend` | `file` | Storage backend: `file` (local JSON) or `sqlite` (shared database) |
+| `canvasDatabasePath` | `$DSH_HOME/hermod-canvases.sqlite` | SQLite database path (`canvasBackend: sqlite`) |
+| `metricsPath` | `$DSH_HOME/hermod-metrics.jsonl` | Local metrics JSONL; set to an empty string to disable |
 
-真实 DSH 两阶段验证：进程 A 创建画布、解答 `powerBudget`、推进到 `Proposed` 后退出；进程 B 仅凭 `canvasPath` 启动即读到同一画布（revision 4、契约与决策解答完整）。
+Real DSH two-stage verification: process A creates a canvas, answers `powerBudget` and advances to `Proposed`, then exits; process B, given only `canvasPath`, reads the same canvas on startup (revision 4, contract and decision answers intact).
 
-## 配置补充
+## Additional configuration
 
-`recommendations: true` 控制是否调用 Mimir；默认开启。
+`recommendations: true` controls whether Mimir is called; enabled by default.
 
-## 执行器证据门禁
+## Executor evidence gates
 
-`stageEvidence` 把阶段推进与真实执行器结果绑定：
+`stageEvidence` binds stage advancement to real executor results:
 
-| 阶段 | 检查 | 路径字段 | 默认 |
+| Stage | Check | Path field | Default |
 |---|---|---|---|
 | `electrical` | `thor.runErc` | `schematicPath` | required / Critical |
 | `electrical` | `thor.runDrc` | `boardPath` | required / Critical |
 | `mechanical` | `magni.geometryCheck` | `stepPath` | required / Critical |
-| `cross_domain` | `magni.feaCheck` | `fea`（结构化入参） | optional / Warning |
-| `cross_domain` | `magni.thermalCheck` | `thermal`（结构化入参） | optional / Warning |
+| `cross_domain` | `magni.feaCheck` | `fea` (structured input) | optional / Warning |
+| `cross_domain` | `magni.thermalCheck` | `thermal` (structured input) | optional / Warning |
 
-流程：
+Flow:
 
-1. 路径字段并入该阶段的必填契约；缺失时仍走 CCS 澄清，生成决策节点；
-2. 字段齐备后通过 `ctx.get('hermodElectrical')` / `ctx.get('hermodMechanical')` 真实调用执行器（不支持由 LLM 传入“已完成”结论）；
-3. 任一 required 检查失败 → `blocking.kind = 'executor_failed'`，画布保持 `Draft`，失败检查在对应路径字段上生成 `Critical` 热点（相同热点自动去重）；
-4. 可选检查（`required: false`）只在对应字段存在时运行，失败只生成 `Warning` 热点，不阻断；`cross_domain` 的 `fea` / `thermal` 即走此路径；
-5. 执行器服务未挂载 → `blocking.kind = 'evidence_unavailable'`，不会静默放行；
-6. 全部通过后才 `Proposed`，`executorChecks` 随工具输出返回，包含 `library_version`、错误码与原始证据。
+1. Path fields join the stage's required contract; when missing, CCS clarification still runs and decision nodes are generated;
+2. Once the fields are complete, executors are called genuinely via `ctx.get('hermodElectrical')` / `ctx.get('hermodMechanical')` (an LLM-supplied "already done" conclusion is not accepted);
+3. Any required check failure → `blocking.kind = 'executor_failed'`, the canvas stays `Draft`, and the failed check creates a `Critical` hotspot on the corresponding path field (identical hotspots are deduplicated automatically);
+4. Optional checks (`required: false`) run only when the corresponding field exists, and failure only creates a `Warning` hotspot without blocking; `cross_domain`'s `fea` / `thermal` follow this path;
+5. When an executor service is not mounted → `blocking.kind = 'evidence_unavailable'`, never a silent pass;
+6. Only after everything passes does the canvas reach `Proposed`; `executorChecks` is returned with the tool output, including `library_version`, error codes and raw evidence.
 
-真实 DSH 验证：`electrical`（ERC+DRC）与 `mechanical`（STEP 几何）均真实通过；短路板使 `electrical` 返回 `executor_failed`、画布保持 `Draft`、`boardPath` 生成 `Critical` 热点；同一失败重试不会重复热点。
+Real DSH verification: `electrical` (ERC+DRC) and `mechanical` (STEP geometry) both genuinely pass; the short-circuit board makes `electrical` return `executor_failed`, the canvas stays `Draft`, and `boardPath` gets a `Critical` hotspot; retrying the same failure does not duplicate hotspots.
 
-## 事件
+## Events
 
 ```ts
 interface HermodCanvasEvent {
@@ -293,19 +298,19 @@ interface HermodCanvasEvent {
 }
 ```
 
-通过 Cordis 事件总线发布为 `hermod/canvas-event`，Kvasir 监听并写入 B 级留痕。
+Published on the Cordis event bus as `hermod/canvas-event`; Kvasir listens and writes B-tier traces.
 
-## 配置
+## Configuration
 
-| 字段 | 默认值 | 说明 |
+| Field | Default | Description |
 |---|---|---|
-| `stageRequirements` | 见 `src/stages.ts` | 每个阶段要求的契约字段（支持 `a.b` 点路径） |
-| `autoPropose` | `true` | 契约通过后自动把画布从 `Draft` 推进到 `Proposed` |
-| `impactRules` | 见 `src/impacts.ts` | 决策选项的下游执行器预览规则 |
-| `moduleImpactRules` | 见 `src/impacts.ts` | 拖放模块类型（`kind`）的下游执行器预览规则 |
-| `stageEvidence` | `electrical`: ERC+DRC；`mechanical`: geometry；`cross_domain`: FEA+thermal（可选） | 阶段执行器证据规则（`executor` / `check` / `pathField` 或 `inputField` / `required` / `level`） |
+| `stageRequirements` | see `src/stages.ts` | Contract fields required per stage (dot paths like `a.b` supported) |
+| `autoPropose` | `true` | Automatically advance the canvas from `Draft` to `Proposed` after the contract passes |
+| `impactRules` | see `src/impacts.ts` | Downstream executor preview rules for decision options |
+| `moduleImpactRules` | see `src/impacts.ts` | Downstream executor preview rules for dragged module types (`kind`) |
+| `stageEvidence` | `electrical`: ERC+DRC; `mechanical`: geometry; `cross_domain`: FEA+thermal (optional) | Stage executor evidence rules (`executor` / `check` / `pathField` or `inputField` / `required` / `level`) |
 
-## 开发
+## Development
 
 ```sh
 cd dsh-hermod-heimdall
@@ -315,9 +320,9 @@ pnpm test
 pnpm build
 ```
 
-测试覆盖：状态机、契约写回、决策解答、接受/拒绝、重复门禁去重、下游预览、Mimir 推荐写回、事件发布、真实 `defineTool` 执行链路，以及制造包归一化/就绪检查/文件丢失、DFM 归一化/失败阻断、交付清单校验和、模拟板厂报价确定性/场景/非法输入、模拟下单与回执持久化、未就绪与适配器失败分支、升级后选型复核的保留/切换/暂缓/约束失败与 workspace 归属、批量复核、批量撤销、撤销切换、历史解析、跨画布对比与回放计划/应用/跳过原因/无操作/CAS（163 个测试）。
+Test coverage: state machine, contract write-back, decision answering, accept/reject, duplicate-gate deduplication, downstream preview, Mimir recommendation write-back, event publishing, the real `defineTool` execution path, plus manufacturing package normalization/readiness checks/file loss, DFM normalization/failure blocking, handoff manifest checksums, simulated board house quote determinism/scenarios/invalid input, simulated ordering and receipt persistence, not-ready and adapter-failure branches, post-upgrade selection review keep/switch/defer/constraint failure and workspace attribution, batch reviews, batch undo, switch undo, history parsing, cross-canvas comparison and replay plan/apply/skip reasons/no-op/CAS (163 tests).
 
-## 本地挂载到 DSH
+## Mounting locally into DSH
 
 ```yaml
 - insert:
@@ -331,17 +336,17 @@ pnpm build
 npx @deepseek-ai/dsh@0.2.2-rc.5 --patch /tmp/hermod.cordis.yml --profile web --no-open
 ```
 
-## 目录
+## Layout
 
-- `src/canvas.ts` — 画布类型、状态机、契约合并/点路径写入、热点排序
-- `src/stages.ts` — 阶段词汇与默认契约要求
-- `src/impacts.ts` — 下游影响预览规则
-- `src/advance-stage.ts` — 门禁核心逻辑（契约校验 + 执行器证据，无传输依赖）
-- `src/executors.ts` — 执行器服务 key、证据规则类型与证据信封校验
-- `src/schemas.ts` — 共享输出 Schema
-- `src/cross-domain.ts` — 跨域一致性纯函数、错误码与 CCS 选项
-- `src/selection-review.ts` — 升级后选型复核的确定性字段、选项与证据
-- `src/tools.ts` — 6 个工具与模型可见渲染
-- `src/events.ts` — `hermod/canvas-event` 契约
-- `src/config.ts` — Schemastery 配置
-- `tests/` — 状态机、门禁、CCS 集成、真实 `defineTool` 执行链路
+- `src/canvas.ts` — canvas types, state machine, contract merge/dot-path writes, hotspot sorting
+- `src/stages.ts` — stage vocabulary and default contract requirements
+- `src/impacts.ts` — downstream impact preview rules
+- `src/advance-stage.ts` — gate core logic (contract validation + executor evidence, transport-independent)
+- `src/executors.ts` — executor service keys, evidence rule types and evidence envelope validation
+- `src/schemas.ts` — shared output schemas
+- `src/cross-domain.ts` — cross-domain consistency pure functions, error codes and CCS options
+- `src/selection-review.ts` — deterministic fields, options and evidence for post-upgrade selection review
+- `src/tools.ts` — the 6 tools and model-visible rendering
+- `src/events.ts` — `hermod/canvas-event` contract
+- `src/config.ts` — Schemastery configuration
+- `tests/` — state machine, gates, CCS integration, real `defineTool` execution path
