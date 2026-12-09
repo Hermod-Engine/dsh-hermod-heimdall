@@ -16,6 +16,8 @@ const CONFIG: Config = {
   moduleImpactRules: structuredClone(DEFAULT_MODULE_IMPACT_RULES),
   recommendations: true,
   canvasPath: join(mkdtempSync(join(tmpdir(), 'heimdall-register-')), 'canvases.json'),
+  canvasBackend: 'file',
+  canvasDatabasePath: '',
   metricsPath: '',
   stageEvidence: {},
 }

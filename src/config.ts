@@ -94,6 +94,11 @@ const DEFAULT_CANVAS_PATH = join(
   'hermod-canvases.json',
 )
 
+const DEFAULT_CANVAS_DATABASE_PATH = join(
+  process.env.DSH_HOME ?? '.hermod',
+  'hermod-canvases.sqlite',
+)
+
 const DEFAULT_METRICS_PATH = join(
   process.env.DSH_HOME ?? '.hermod',
   'hermod-metrics.jsonl',
@@ -112,6 +117,10 @@ export interface Config {
   recommendations: boolean
   /** JSON file backing the canvas store across DSH restarts. */
   canvasPath: string
+  /** Storage backend: local JSON file (default) or a shared SQLite database. */
+  canvasBackend: 'file' | 'sqlite'
+  /** SQLite database used when `canvasBackend` is `sqlite`. */
+  canvasDatabasePath: string
   /** Local-only JSONL metrics file; an empty string disables recording. */
   metricsPath: string
   /** Executor checks Heimdall runs before a stage may advance. */
@@ -155,6 +164,8 @@ export const Config: Schema<Config> = Schema.object({
   ),
   recommendations: Schema.boolean().default(true),
   canvasPath: Schema.string().default(DEFAULT_CANVAS_PATH),
+  canvasBackend: Schema.union(['file', 'sqlite'] as const).default('file'),
+  canvasDatabasePath: Schema.string().default(DEFAULT_CANVAS_DATABASE_PATH),
   metricsPath: Schema.string().default(DEFAULT_METRICS_PATH),
   stageEvidence: Schema.dict(Schema.array(StageEvidenceRuleSchema)).default(
     structuredClone(DEFAULT_STAGE_EVIDENCE),

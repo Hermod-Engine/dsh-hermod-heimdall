@@ -22,7 +22,22 @@ import { designTreeErrors, type DesignTree } from './design-tree.js'
 import { isDebugCase, type DebugCase } from './debug.js'
 import { isUpgradeDecisionRef, type UpgradeDecisionRef } from './upgrades.js'
 
-const STORE_VERSION = 'hermod-canvases@1'
+export const STORE_VERSION = 'hermod-canvases@1'
+
+/**
+ * Pluggable canvas persistence. Implementations are synchronous: the store
+ * keeps the authoritative in-memory state and calls `save` after each
+ * mutation. `load` must throw `CanvasError('CANVAS_STORE_INVALID')` when the
+ * backing store cannot be read, so the plugin can fall back to memory without
+ * overwriting unknown data.
+ */
+export interface CanvasPersistence {
+  readonly kind: 'file' | 'sqlite'
+  /** Backing file path, surfaced in logs and diagnostic bundles. */
+  readonly path: string
+  load(): CanvasSnapshot[]
+  save(canvases: CanvasSnapshot[]): void
+}
 
 export type JsonValue =
   | null
@@ -386,6 +401,8 @@ export interface CanvasStoreOptions {
   newId?: () => string
   /** JSON file backing the store; absent means in-memory only. */
   path?: string
+  /** External persistence backend; takes precedence over `path`. */
+  persistence?: CanvasPersistence
   /** Non-fatal persistence diagnostics (write failures, skipped entries). */
   warn?: (message: string) => void
 }
@@ -401,22 +418,33 @@ export class CanvasStore {
   readonly #now: () => string
   readonly #newId: () => string
   readonly #path: string | undefined
+  readonly #persistence: CanvasPersistence | undefined
   readonly #warn: ((message: string) => void) | undefined
 
   constructor(options: CanvasStoreOptions = {}) {
     this.#now = options.now ?? (() => new Date().toISOString())
     this.#newId = options.newId ?? (() => randomUUID())
-    this.#path = options.path === undefined ? undefined : resolve(options.path)
+    this.#path =
+      options.persistence !== undefined || options.path === undefined
+        ? undefined
+        : resolve(options.path)
+    this.#persistence = options.persistence
     this.#warn = options.warn
     this.#load()
   }
 
-  /** Path of the backing file, when persistence is enabled. */
+  /** Path of the backing store, when persistence is enabled. */
   get path(): string | undefined {
-    return this.#path
+    return this.#persistence?.path ?? this.#path
   }
 
   #load(): void {
+    if (this.#persistence !== undefined) {
+      for (const snapshot of this.#persistence.load()) {
+        this.#canvases.set(snapshot.id, snapshot)
+      }
+      return
+    }
     if (this.#path === undefined || !existsSync(this.#path)) return
 
     let raw: unknown
@@ -452,6 +480,18 @@ export class CanvasStore {
   }
 
   #persist(): void {
+    if (this.#persistence !== undefined) {
+      try {
+        this.#persistence.save([...this.#canvases.values()])
+      } catch (error) {
+        this.#warn?.(
+          `Failed to persist canvases to ${this.#persistence.path}: ${
+            error instanceof Error ? error.message : String(error)
+          }`,
+        )
+      }
+      return
+    }
     if (this.#path === undefined) return
     try {
       mkdirSync(dirname(this.#path), { recursive: true })
@@ -1471,7 +1511,7 @@ function isCanvasGraph(value: unknown): value is CanvasGraph {
   )
 }
 
-function parseSnapshot(raw: unknown): CanvasSnapshot | undefined {
+export function parseSnapshot(raw: unknown): CanvasSnapshot | undefined {
   if (!isObject(raw)) return undefined
   if (
     typeof raw.id !== 'string' ||

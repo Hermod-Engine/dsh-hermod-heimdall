@@ -11,6 +11,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-client-connection'
 import './events.js'
 import { CanvasStore } from './canvas.js'
+import { SqliteCanvasPersistence } from './persistence.js'
 import { MetricsRecorder, readJsonlTail } from './metrics.js'
 import {
   CANVAS_SERVICE,
@@ -122,6 +123,8 @@ export type {
   DesignTreeEdge,
 } from './design-tree.js'
 export { CANVAS_SERVICE, HermodCanvasService, canvasFailure, dispatchCanvas } from './canvas-service.js'
+export { SqliteCanvasPersistence } from './persistence.js'
+export type { CanvasPersistence } from './canvas.js'
 export type {
   CandidateServiceLike,
   CanvasCandidate,
@@ -350,7 +353,13 @@ export function apply(ctx: Context, config: Config): void {
   }
   let store: CanvasStore
   try {
-    store = new CanvasStore({ path: config.canvasPath, warn })
+    store =
+      config.canvasBackend === 'sqlite'
+        ? new CanvasStore({
+            persistence: new SqliteCanvasPersistence(config.canvasDatabasePath, { warn }),
+            warn,
+          })
+        : new CanvasStore({ path: config.canvasPath, warn })
   } catch (error) {
     logger.error(
       'canvas persistence disabled for this session; %s',
@@ -358,7 +367,11 @@ export function apply(ctx: Context, config: Config): void {
     )
     store = new CanvasStore({ warn })
   }
-  logger.info('canvas store path=%s', store.path ?? 'memory-only')
+  logger.info(
+    'canvas store backend=%s path=%s',
+    config.canvasBackend,
+    store.path ?? 'memory-only',
+  )
   const metrics =
     config.metricsPath.trim() === ''
       ? undefined
