@@ -9,8 +9,9 @@ import type { JsonValue } from './canvas.js'
 
 export const ELECTRICAL_SERVICE = 'hermodElectrical'
 export const MECHANICAL_SERVICE = 'hermodMechanical'
+export const FIRMWARE_SERVICE = 'hermodFirmware'
 
-export const EVIDENCE_EXECUTORS = ['thor', 'magni'] as const
+export const EVIDENCE_EXECUTORS = ['thor', 'magni', 'brokkr'] as const
 export type EvidenceExecutor = (typeof EVIDENCE_EXECUTORS)[number]
 
 export const EVIDENCE_CHECKS = [
@@ -21,6 +22,7 @@ export const EVIDENCE_CHECKS = [
   'thermal',
   'tolerance',
   'dc',
+  'firmware',
 ] as const
 export type EvidenceCheckKind = (typeof EVIDENCE_CHECKS)[number]
 
@@ -74,6 +76,8 @@ export interface EvidenceRequest {
   enclosure?: unknown
   /** Multi-part assembly from the contract `parts` array, when present. */
   parts?: { id: string; stepPath: string }[]
+  /** Full contract, for checks that cross-reference other fields (firmware pins). */
+  contract?: Record<string, JsonValue>
 }
 
 export type RunEvidence = (
@@ -180,6 +184,20 @@ export interface ElectricalServiceLike {
   /** Optional: run the deterministic DFM preflight (panelization, impedance). */
   checkDfm?(
     request: { projectPath: string; panel?: unknown; impedance?: unknown },
+    signal: AbortSignal,
+  ): Promise<unknown>
+}
+
+export interface FirmwareServiceLike {
+  /** Optional: build a PlatformIO project and return a Brokkr evidence envelope. */
+  buildFirmware?(
+    request: {
+      projectDir: string
+      environment?: string
+      clean?: boolean
+      timeoutSeconds?: number
+      pioPath?: string
+    },
     signal: AbortSignal,
   ): Promise<unknown>
 }

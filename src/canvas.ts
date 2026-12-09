@@ -41,7 +41,7 @@ export type RiskLevel = (typeof RISK_LEVELS)[number]
 export const IMPACT_LEVELS = ['low', 'medium', 'high'] as const
 export type ImpactLevel = (typeof IMPACT_LEVELS)[number]
 
-export const EXECUTORS = ['thor', 'magni'] as const
+export const EXECUTORS = ['thor', 'magni', 'brokkr'] as const
 export type ExecutorId = (typeof EXECUTORS)[number]
 
 /** A preview of what an executor will check once an option is chosen. */
@@ -205,7 +205,7 @@ export interface CanvasSnapshot {
 
 /** One executor check as persisted on the canvas for evidence cards. */
 export interface CanvasGateCheck {
-  executor: 'thor' | 'magni'
+  executor: ExecutorId
   check: string
   tool: string
   passed: boolean
@@ -265,6 +265,8 @@ export type CanvasErrorCode =
   | 'DRAWING_GENERATION_FAILED'
   | 'DRAWING_PREVIEW_UNAVAILABLE'
   | 'FIRMWARE_PATH_MISSING'
+  | 'CANVAS_FIRMWARE_UNAVAILABLE'
+  | 'CANVAS_KNOWLEDGE_UNAVAILABLE'
   | 'CANVAS_TREE_INVALID'
   | 'CANVAS_SELECTION_UNAVAILABLE'
   | 'CANVAS_SELECTION_INVALID'

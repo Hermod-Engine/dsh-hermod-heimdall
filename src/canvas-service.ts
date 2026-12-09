@@ -12,6 +12,7 @@ import { readFileSync, statSync } from 'node:fs'
 import {
   CanvasError,
   CanvasStore,
+  isJsonObject,
   type CanvasChange,
   type CanvasGateReport,
   type CanvasGraph,
@@ -34,7 +35,10 @@ import {
   buildDiagnostics,
   type DiagnosticsOutcome,
 } from './diagnostics.js'
-import type { StageEvidenceRule } from './executors.js'
+import {
+  normalizeExecutorResult,
+  type StageEvidenceRule,
+} from './executors.js'
 import {
   DRAWING_ARTIFACT_LABELS,
   MAX_DRAWING_SVG_BYTES,
@@ -109,6 +113,7 @@ import type { DesignCard } from './design-tree.js'
 import {
   applyFirmwarePinCheck,
   checkFirmwareProject,
+  type FirmwareBuildResult,
   type FirmwareCheckReport,
 } from './firmware.js'
 import {
@@ -951,6 +956,37 @@ export interface CanvasFirmwareOutcome {
   report: FirmwareCheckReport
 }
 
+/** PlatformIO build configuration supplied by the contract or the caller. */
+export interface FirmwareBuildConfig {
+  projectDir?: string
+  environment?: string
+  clean?: boolean
+  timeoutSeconds?: number
+  pioPath?: string
+}
+
+/** Brokkr build runner; absent when the firmware executor is not mounted. */
+export type CanvasFirmwareRunner = (
+  request: {
+    projectDir: string
+    environment?: string
+    clean?: boolean
+    timeoutSeconds?: number
+    pioPath?: string
+  },
+  signal: AbortSignal,
+) => Promise<unknown>
+
+export interface CanvasFirmwareBuildOutcome {
+  snapshot: CanvasSnapshot
+  report: FirmwareCheckReport
+  /** Present when the manifest/pin check passed and a build was attempted. */
+  build?: FirmwareBuildResult
+}
+
+/** Read-only Mimir recommendation metrics wired by Heimdall's plugin entry. */
+export type KnowledgeMetricsRunner = () => unknown
+
 export interface CanvasService {
   list(): CanvasListItem[]
   get(canvasId: string): CanvasSnapshot
@@ -958,6 +994,8 @@ export interface CanvasService {
   workspace(canvasId: string): WorkspaceProjection
   /** Build a local-only diagnostic bundle; never mutates the canvas. */
   diagnostics(canvasId: string): CanvasDiagnosticsOutcome
+  /** Read-only knowledge flywheel metrics; never mutates the canvas. */
+  knowledgeMetrics(): JsonValue
   open(input: CanvasOpenInput): CanvasSnapshot
   /** Generate or replace the engineering suggestion tree from the proposal. */
   proposeTree(
@@ -1075,6 +1113,13 @@ export interface CanvasService {
     canvasId: string,
     expectedRevision?: number,
   ): Promise<CanvasFirmwareOutcome>
+  /** Run the firmware check, then build through Brokkr when configured. */
+  firmwareBuild(
+    canvasId: string,
+    input?: FirmwareBuildConfig,
+    expectedRevision?: number,
+    signal?: AbortSignal,
+  ): Promise<CanvasFirmwareBuildOutcome>
   /** Read one generated SVG back without mutating the canvas. */
   previewDrawing(
     canvasId: string,
@@ -1250,12 +1295,16 @@ export interface CanvasServiceOptions {
   runDfm?: CanvasDfmRunner
   /** Board-house adapter; defaults to the deterministic simulator. */
   boardHouse?: BoardHouseAdapter
+  /** Firmware build runner; absent when Brokkr is not mounted. */
+  runFirmware?: CanvasFirmwareRunner
   /** Stage requirements used by the workspace next-action projection. */
   stageRequirements?: Record<string, string[]>
   /** Stage evidence rules used to derive field stages in the workspace. */
   stageEvidence?: Record<string, StageEvidenceRule[]>
   /** Local telemetry and trace tails attached to diagnostic bundles. */
   diagnostics?: () => Record<string, JsonValue>
+  /** Knowledge flywheel metrics reader; absent when Mimir is not mounted. */
+  knowledgeMetrics?: KnowledgeMetricsRunner
 }
 
 export class HermodCanvasService implements CanvasService {
@@ -1271,9 +1320,11 @@ export class HermodCanvasService implements CanvasService {
   readonly #runManufacturing: CanvasManufacturingRunner | undefined
   readonly #runDfm: CanvasDfmRunner | undefined
   readonly #boardHouse: BoardHouseAdapter
+  readonly #runFirmware: CanvasFirmwareRunner | undefined
   readonly #stageRequirements: Record<string, string[]> | undefined
   readonly #stageEvidence: Record<string, StageEvidenceRule[]> | undefined
   readonly #diagnostics: (() => Record<string, JsonValue>) | undefined
+  readonly #knowledgeMetrics: KnowledgeMetricsRunner | undefined
 
   constructor(store: CanvasStore, options: CanvasServiceOptions = {}) {
     this.#store = store
@@ -1288,9 +1339,11 @@ export class HermodCanvasService implements CanvasService {
     this.#runManufacturing = options.runManufacturing
     this.#runDfm = options.runDfm
     this.#boardHouse = options.boardHouse ?? new SimulatedBoardHouse()
+    this.#runFirmware = options.runFirmware
     this.#stageRequirements = options.stageRequirements
     this.#stageEvidence = options.stageEvidence
     this.#diagnostics = options.diagnostics
+    this.#knowledgeMetrics = options.knowledgeMetrics
   }
 
   #updateTree(
@@ -1463,6 +1516,32 @@ export class HermodCanvasService implements CanvasService {
       ...(this.#store.path === undefined ? {} : { storePath: this.#store.path }),
       ...(this.#diagnostics === undefined ? {} : { extras: this.#diagnostics() }),
     })
+  }
+
+  knowledgeMetrics(): JsonValue {
+    if (this.#knowledgeMetrics === undefined) {
+      throw new CanvasError(
+        'CANVAS_KNOWLEDGE_UNAVAILABLE',
+        'The knowledge metrics service is not mounted; install Mimir.',
+      )
+    }
+    let stats: unknown
+    try {
+      stats = this.#knowledgeMetrics()
+    } catch (error) {
+      throw new CanvasError(
+        'CANVAS_KNOWLEDGE_UNAVAILABLE',
+        error instanceof Error ? error.message : String(error),
+      )
+    }
+    try {
+      return JSON.parse(JSON.stringify(stats)) as JsonValue
+    } catch {
+      throw new CanvasError(
+        'CANVAS_KNOWLEDGE_UNAVAILABLE',
+        'Knowledge metrics are not JSON-serializable.',
+      )
+    }
   }
 
   open(input: CanvasOpenInput): CanvasSnapshot {
@@ -2260,10 +2339,10 @@ export class HermodCanvasService implements CanvasService {
     return { artifact, path: record.path, svg, bytes }
   }
 
-  async firmwareCheck(
+  /** Check the manifest, then build through Brokkr when a runner is configured. */
+  async #firmwareReport(
     canvasId: string,
-    expectedRevision?: number,
-  ): Promise<CanvasFirmwareOutcome> {
+  ): Promise<{ report: FirmwareCheckReport; path: string }> {
     const canvas = this.#store.get(canvasId)
     const path =
       typeof canvas.contract.firmwarePath === 'string'
@@ -2317,6 +2396,14 @@ export class HermodCanvasService implements CanvasService {
         }
       }
     }
+    return { report, path }
+  }
+
+  async firmwareCheck(
+    canvasId: string,
+    expectedRevision?: number,
+  ): Promise<CanvasFirmwareOutcome> {
+    const { report, path } = await this.#firmwareReport(canvasId)
     const snapshot = this.#store.setContract(
       canvasId,
       { firmwareCheck: report as unknown as JsonValue },
@@ -2328,6 +2415,120 @@ export class HermodCanvasService implements CanvasService {
       snapshot,
     )
     return { snapshot, report }
+  }
+
+  async firmwareBuild(
+    canvasId: string,
+    input: FirmwareBuildConfig = {},
+    expectedRevision?: number,
+    signal?: AbortSignal,
+  ): Promise<CanvasFirmwareBuildOutcome> {
+    const canvas = this.#store.get(canvasId)
+    const { report, path } = await this.#firmwareReport(canvasId)
+
+    const stored = isJsonObject(canvas.contract.firmwareBuild)
+      ? canvas.contract.firmwareBuild
+      : {}
+    const merged: Record<string, JsonValue> = { ...stored }
+    for (const key of [
+      'projectDir',
+      'environment',
+      'clean',
+      'timeoutSeconds',
+      'pioPath',
+    ] as const) {
+      const value = input[key]
+      if (value !== undefined) merged[key] = value
+    }
+
+    const projectDir =
+      typeof merged.projectDir === 'string' && merged.projectDir.trim() !== ''
+        ? merged.projectDir.trim()
+        : path
+    const environment = merged.environment
+    if (environment !== undefined && typeof environment !== 'string') {
+      throw new CanvasError('CANVAS_INVALID_INPUT', 'firmwareBuild.environment must be a string.')
+    }
+    const clean = merged.clean
+    if (clean !== undefined && typeof clean !== 'boolean') {
+      throw new CanvasError('CANVAS_INVALID_INPUT', 'firmwareBuild.clean must be a boolean.')
+    }
+    const timeoutSeconds = merged.timeoutSeconds
+    if (
+      timeoutSeconds !== undefined &&
+      (typeof timeoutSeconds !== 'number' ||
+        !Number.isFinite(timeoutSeconds) ||
+        timeoutSeconds <= 0)
+    ) {
+      throw new CanvasError(
+        'CANVAS_INVALID_INPUT',
+        'firmwareBuild.timeoutSeconds must be a positive number.',
+      )
+    }
+    const pioPath = merged.pioPath
+    if (pioPath !== undefined && typeof pioPath !== 'string') {
+      throw new CanvasError('CANVAS_INVALID_INPUT', 'firmwareBuild.pioPath must be a string.')
+    }
+
+    let build: FirmwareBuildResult | undefined
+    if (report.passed) {
+      const runner = this.#runFirmware
+      if (runner === undefined) {
+        throw new CanvasError(
+          'CANVAS_FIRMWARE_UNAVAILABLE',
+          'hermodFirmware service is not mounted (Brokkr missing); cannot build firmware.',
+        )
+      }
+      const raw = await runner(
+        {
+          projectDir,
+          ...(typeof environment === 'string' && environment.trim() !== ''
+            ? { environment: environment.trim() }
+            : {}),
+          ...(typeof clean === 'boolean' ? { clean } : {}),
+          ...(typeof timeoutSeconds === 'number' ? { timeoutSeconds } : {}),
+          ...(typeof pioPath === 'string' && pioPath.trim() !== ''
+            ? { pioPath: pioPath.trim() }
+            : {}),
+        },
+        signal ?? new AbortController().signal,
+      )
+      const normalized = normalizeExecutorResult(
+        { executor: 'brokkr', check: 'firmware', required: true, level: 'Critical' },
+        raw,
+      )
+      build = {
+        passed: normalized.passed,
+        tool: normalized.tool,
+        library_version: normalized.library_version,
+        errors: normalized.errors.map((error) => ({
+          code: error.code,
+          message: error.message,
+        })),
+        evidence: normalized.evidence,
+        details: normalized.details,
+        completedAt: new Date().toISOString(),
+      }
+    }
+
+    const patch: Record<string, JsonValue> = {
+      firmwareCheck: report as unknown as JsonValue,
+      firmwareBuildResult: build === undefined ? null : (build as unknown as JsonValue),
+      ...(Object.keys(merged).length === 0 ? {} : { firmwareBuild: merged }),
+    }
+    const snapshot = this.#store.setContract(canvasId, patch, expectedRevision)
+    this.#emit(
+      'revised',
+      build === undefined
+        ? `固件检查失败，未执行构建：${path}`
+        : `固件构建${build.passed ? '通过' : '失败'}：${projectDir}`,
+      snapshot,
+    )
+    return {
+      snapshot,
+      report,
+      ...(build === undefined ? {} : { build }),
+    }
   }
 
   selectionTypes(): SelectionTypeSpec[] {
@@ -3835,6 +4036,8 @@ export async function dispatchCanvas(
           ok: true,
           value: service.diagnostics(readString(input, 'canvasId')) as unknown as JsonValue,
         }
+      case 'knowledge.metrics':
+        return { ok: true, value: service.knowledgeMetrics() }
       case 'open': {
         const stage = readString(input, 'stage')
         if (!isDesignStage(stage)) {
@@ -3930,6 +4133,23 @@ export async function dispatchCanvas(
       case 'firmware.check': {
         const outcome = await service.firmwareCheck(
           readString(input, 'canvasId'),
+          readOptionalNumber(input, 'expectedRevision'),
+        )
+        return { ok: true, value: outcome as unknown as JsonValue }
+      }
+      case 'firmware.build': {
+        const raw = isObject(input.build) ? input.build : {}
+        const outcome = await service.firmwareBuild(
+          readString(input, 'canvasId'),
+          {
+            ...(typeof raw.projectDir === 'string' ? { projectDir: raw.projectDir } : {}),
+            ...(typeof raw.environment === 'string' ? { environment: raw.environment } : {}),
+            ...(typeof raw.clean === 'boolean' ? { clean: raw.clean } : {}),
+            ...(typeof raw.timeoutSeconds === 'number'
+              ? { timeoutSeconds: raw.timeoutSeconds }
+              : {}),
+            ...(typeof raw.pioPath === 'string' ? { pioPath: raw.pioPath } : {}),
+          },
           readOptionalNumber(input, 'expectedRevision'),
         )
         return { ok: true, value: outcome as unknown as JsonValue }

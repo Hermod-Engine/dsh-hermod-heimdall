@@ -352,6 +352,7 @@ export async function runAdvanceStage(
         ...(hasInput ? { input: rawInput as Record<string, JsonValue> } : {}),
         ...(hasParts ? { parts: contractParts } : {}),
         ...enclosureRequest,
+        contract: canvas.contract,
       }
 
       let check: ExecutorCheckResult

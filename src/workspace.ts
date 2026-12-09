@@ -34,7 +34,7 @@ import {
 } from './stages.js'
 import type { StageEvidenceRule } from './executors.js'
 import { resolveDrawingSource } from './drawings.js'
-import { readFirmwareCheck, type FirmwareCheckReport } from './firmware.js'
+import { readFirmwareCheck, readFirmwareBuildResult, type FirmwareBuildResult, type FirmwareCheckReport } from './firmware.js'
 import { readManufacturing, type ManufacturingRecord } from './manufacturing.js'
 import { SELECTION_REVIEW_FIELD_PREFIX, readSelectionReviews, type SelectionReviewRecord } from './selection-review.js'
 
@@ -114,6 +114,8 @@ export interface WorkspaceNode {
   drawing?: WorkspaceDrawingRecord
   /** Persisted firmware check report for the firmware artifact. */
   firmwareCheck?: FirmwareCheckReport
+  /** Persisted PlatformIO build result for the firmware artifact. */
+  firmwareBuild?: FirmwareBuildResult
   /** Persisted manufacturing package index for the manufacturing artifact. */
   manufacturing?: ManufacturingRecord
   orphaned?: boolean
@@ -160,6 +162,7 @@ export type WorkspaceActionCommand =
   | { type: 'generate-drawing'; artifact: WorkspaceArtifactKind }
   | { type: 'generate-manufacturing' }
   | { type: 'check-firmware' }
+  | { type: 'build-firmware' }
   | { type: 'open-debug'; caseId: string }
   | { type: 'review-bom'; mpn?: string }
   | { type: 'propose-tree' }
@@ -408,17 +411,20 @@ function artifactStatus(
   }
   const record = drawingRecord(snapshot, kind)
   if (kind === 'firmware') {
-    const check = isRecord(snapshot.contract.firmwareCheck)
-      ? snapshot.contract.firmwareCheck
-      : undefined
-    if (check === undefined || artifactSource(snapshot, 'firmware') === undefined) {
+    const check = readFirmwareCheck(snapshot.contract.firmwareCheck)
+    const build = readFirmwareBuildResult(snapshot.contract.firmwareBuildResult)
+    if (
+      (check === undefined && build === undefined) ||
+      artifactSource(snapshot, 'firmware') === undefined
+    ) {
       return { status: 'planned' }
     }
+    const failed = check?.passed === false || build?.passed === false
+    const ready = check?.passed === true && (build === undefined || build.passed)
+    const at = build?.completedAt ?? check?.checkedAt
     return {
-      status: check.passed === true ? 'ready' : 'failed',
-      ...(typeof check.checkedAt === 'string'
-        ? { generatedAt: check.checkedAt, evidenceAt: check.checkedAt }
-        : {}),
+      status: failed ? 'failed' : ready ? 'ready' : 'planned',
+      ...(at === undefined ? {} : { generatedAt: at, evidenceAt: at }),
     }
   }
   if (kind === 'bom') {
@@ -765,6 +771,10 @@ export function buildWorkspaceProjection(
             })()
     const firmwareCheck =
       kind === 'firmware' ? readFirmwareCheck(snapshot.contract.firmwareCheck) : undefined
+    const firmwareBuild =
+      kind === 'firmware'
+        ? readFirmwareBuildResult(snapshot.contract.firmwareBuildResult)
+        : undefined
     const manufacturing =
       kind === 'manufacturing' ? readManufacturing(snapshot.contract) : undefined
     const node: WorkspaceNode = {
@@ -785,6 +795,7 @@ export function buildWorkspaceProjection(
       ...(source === undefined ? {} : { source }),
       ...(drawing === undefined ? {} : { drawing }),
       ...(firmwareCheck === undefined ? {} : { firmwareCheck }),
+      ...(firmwareBuild === undefined ? {} : { firmwareBuild }),
       ...(manufacturing === undefined ? {} : { manufacturing }),
       ports: [],
       badges: emptyBadges(),
@@ -1092,20 +1103,34 @@ export function buildWorkspaceProjection(
       continue
     }
     if (kind === 'firmware') {
+      const buildConfig = isRecord(snapshot.contract.firmwareBuild)
+        ? snapshot.contract.firmwareBuild
+        : undefined
+      const build = node.firmwareBuild
+      const buildFailed = build?.passed === false
+      const needsBuild = buildConfig !== undefined && build === undefined
       nextActions.push(
         action(
           snapshot,
-          'firmware:check',
+          buildFailed ? 'firmware:build' : needsBuild ? 'firmware:build' : 'firmware:check',
           node.status === 'failed' ? 'critical' : 'normal',
           'firmware',
-          '运行固件检查',
+          buildFailed
+            ? '修复并重新构建固件'
+            : needsBuild
+              ? '运行固件构建'
+              : '运行固件检查',
           source === undefined
             ? '缺少 firmwarePath；先补充固件项目路径。'
-            : node.status === 'failed'
-              ? '最近固件检查失败，请修复后重试。'
-              : '固件项目已就绪，可运行清单检查。',
+            : buildFailed
+              ? `最近固件构建失败（${build.errors[0]?.code ?? 'FIRMWARE_BUILD_FAILED'}），请修复后重试。`
+              : needsBuild
+                ? '已配置 firmwareBuild；运行 PlatformIO 构建并记录产物。'
+                : node.status === 'failed'
+                  ? '最近固件检查失败，请修复后重试。'
+                  : '固件项目已就绪，可运行清单检查。',
           node.id,
-          { type: 'check-firmware' },
+          buildFailed || needsBuild ? { type: 'build-firmware' } : { type: 'check-firmware' },
           'debug',
         ),
       )

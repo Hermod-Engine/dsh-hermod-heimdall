@@ -1856,6 +1856,139 @@ describe('debug sessions', () => {
     await expect(service.firmwareCheck(missing.id)).rejects.toThrowError(CanvasError)
   })
 
+  it('builds firmware through the Brokkr runner and persists config + result', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'heimdall-firmware-build-'))
+    writeFileSync(
+      join(root, 'hermod.firmware.json'),
+      JSON.stringify({ language: 'c', target: 'native', entry: 'main.c' }),
+      'utf8',
+    )
+    writeFileSync(join(root, 'main.c'), 'int main(void) { return 0; }', 'utf8')
+    const store = makeStore()
+    const canvas = store.open({ stage: 'debug' })
+    store.setContract(canvas.id, { firmwarePath: root })
+    const calls: Record<string, unknown>[] = []
+    const service = new HermodCanvasService(store, {
+      runFirmware: async (request) => {
+        calls.push(request)
+        return {
+          passed: true,
+          tool: 'brokkr_firmware_build',
+          library_version: 'hermod-brokkr-platformio@0.1.0',
+          evidence: [{ kind: 'artifact', detail: 'program (16 bytes)' }],
+          errors: [],
+          details: {
+            exitCode: 0,
+            artifacts: [{ environment: 'fake', name: 'program', bytes: 16 }],
+          },
+        }
+      },
+    })
+
+    const revision = service.get(canvas.id).revision
+    const outcome = await service.firmwareBuild(
+      canvas.id,
+      { environment: 'fake', clean: true },
+      revision,
+    )
+    expect(calls[0]).toMatchObject({
+      projectDir: root,
+      environment: 'fake',
+      clean: true,
+    })
+    expect(outcome.build).toMatchObject({
+      passed: true,
+      tool: 'brokkr_firmware_build',
+      library_version: 'hermod-brokkr-platformio@0.1.0',
+    })
+    expect(outcome.snapshot.revision).toBe(revision + 1)
+    expect(outcome.snapshot.contract.firmwareBuild).toMatchObject({
+      environment: 'fake',
+      clean: true,
+    })
+    expect(outcome.snapshot.contract.firmwareBuildResult).toMatchObject({
+      passed: true,
+      details: { exitCode: 0 },
+    })
+  })
+
+  it('refuses to build without Brokkr and leaves the revision untouched', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'heimdall-firmware-norunner-'))
+    writeFileSync(
+      join(root, 'hermod.firmware.json'),
+      JSON.stringify({ language: 'c', target: 'native', entry: 'main.c' }),
+      'utf8',
+    )
+    writeFileSync(join(root, 'main.c'), 'int main(void) { return 0; }', 'utf8')
+    const store = makeStore()
+    const canvas = store.open({ stage: 'debug' })
+    store.setContract(canvas.id, { firmwarePath: root })
+    const service = new HermodCanvasService(store)
+
+    const revision = service.get(canvas.id).revision
+    await expect(service.firmwareBuild(canvas.id)).rejects.toMatchObject({
+      code: 'CANVAS_FIRMWARE_UNAVAILABLE',
+    })
+    expect(service.get(canvas.id).revision).toBe(revision)
+  })
+
+  it('skips the build when the manifest check already fails', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'heimdall-firmware-skip-'))
+    const store = makeStore()
+    const canvas = store.open({ stage: 'debug' })
+    store.setContract(canvas.id, { firmwarePath: root })
+    let called = false
+    const service = new HermodCanvasService(store, {
+      runFirmware: async () => {
+        called = true
+        throw new Error('must not build')
+      },
+    })
+
+    const outcome = await service.firmwareBuild(canvas.id)
+    expect(called).toBe(false)
+    expect(outcome.report.passed).toBe(false)
+    expect(outcome.build).toBeUndefined()
+    expect(outcome.snapshot.contract.firmwareBuildResult).toBeNull()
+  })
+
+  it('dispatches firmware.build with an inline config', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'heimdall-firmware-dispatch-'))
+    writeFileSync(
+      join(root, 'hermod.firmware.json'),
+      JSON.stringify({ language: 'c', target: 'native', entry: 'main.c' }),
+      'utf8',
+    )
+    writeFileSync(join(root, 'main.c'), 'int main(void) { return 0; }', 'utf8')
+    const store = makeStore()
+    const canvas = store.open({ stage: 'debug' })
+    store.setContract(canvas.id, { firmwarePath: root })
+    const service = new HermodCanvasService(store, {
+      runFirmware: async () => ({
+        passed: false,
+        tool: 'brokkr_firmware_build',
+        library_version: 'hermod-brokkr-platformio@0.1.0',
+        evidence: [],
+        errors: [{ code: 'FIRMWARE_BUILD_FAILED', message: 'error: board not found' }],
+        details: { exitCode: 1 },
+      }),
+    })
+
+    const outcome = await dispatchCanvas(service, 'firmware.build', {
+      canvasId: canvas.id,
+      build: { environment: 'native', timeoutSeconds: 120 },
+    })
+    expect(outcome.ok).toBe(true)
+    if (!outcome.ok) return
+    const value = outcome.value as {
+      build?: { passed: boolean; errors: { code: string }[] }
+      snapshot: { contract: { firmwareBuildResult?: { passed: boolean } } }
+    }
+    expect(value.build?.passed).toBe(false)
+    expect(value.build?.errors[0]?.code).toBe('FIRMWARE_BUILD_FAILED')
+    expect(value.snapshot.contract.firmwareBuildResult?.passed).toBe(false)
+  })
+
   it('cross-checks firmware pins against the schematic netlist', async () => {
     const root = mkdtempSync(join(tmpdir(), 'heimdall-firmware-pins-'))
     writeFileSync(
@@ -1959,5 +2092,43 @@ describe('debug sessions', () => {
         }),
       ]),
     )
+  })
+
+  it('exposes knowledge metrics read-only through the dispatcher', async () => {
+    const store = makeStore()
+    let calls = 0
+    const stats = {
+      version: 'hermod-recommendation-stats@0.1.0',
+      totals: { decisions: 2, adopted: 1, deviated: 1, adoptionRate: 0.5 },
+    }
+    const service = new HermodCanvasService(store, {
+      knowledgeMetrics: () => {
+        calls += 1
+        return stats
+      },
+    })
+    const canvas = service.open({ stage: 'sourcing' })
+
+    const dispatched = await dispatchCanvas(service, 'knowledge.metrics', {})
+    expect(dispatched).toEqual({ ok: true, value: stats })
+    expect(calls).toBe(1)
+    expect(service.get(canvas.id).revision).toBe(canvas.revision)
+  })
+
+  it('reports CANVAS_KNOWLEDGE_UNAVAILABLE when Mimir is missing', async () => {
+    const service = new HermodCanvasService(makeStore())
+    expect(await dispatchCanvas(service, 'knowledge.metrics', {})).toMatchObject({
+      ok: false,
+      error: { code: 'CANVAS_KNOWLEDGE_UNAVAILABLE' },
+    })
+    const failing = new HermodCanvasService(makeStore(), {
+      knowledgeMetrics: () => {
+        throw new Error('mimir exploded')
+      },
+    })
+    expect(await dispatchCanvas(failing, 'knowledge.metrics', {})).toMatchObject({
+      ok: false,
+      error: { code: 'CANVAS_KNOWLEDGE_UNAVAILABLE' },
+    })
   })
 })

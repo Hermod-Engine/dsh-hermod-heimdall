@@ -74,6 +74,19 @@ export const DEFAULT_STAGE_EVIDENCE: Record<string, StageEvidenceRule[]> = {
       level: 'Warning',
     },
   ],
+  debug: [
+    {
+      // Firmware manifest/pins always run when firmwarePath is supplied;
+      // a PlatformIO build is additionally required when firmwareBuild is set.
+      executor: 'brokkr',
+      check: 'firmware',
+      pathField: 'firmwarePath',
+      inputField: 'firmwareBuild',
+      required: false,
+      requiredWhenPresent: true,
+      level: 'Critical',
+    },
+  ],
 }
 
 const DEFAULT_CANVAS_PATH = join(
@@ -106,7 +119,7 @@ export interface Config {
 }
 
 const ImpactPreviewSchema = Schema.object({
-  executor: Schema.union(['thor', 'magni']).required(),
+  executor: Schema.union(EVIDENCE_EXECUTORS).required(),
   check: Schema.string().required(),
 })
 

@@ -9,8 +9,10 @@
 
 import { readFileSync, statSync } from 'node:fs'
 import { isAbsolute, join, resolve, sep } from 'node:path'
+import type { JsonValue } from './canvas.js'
 
 export const FIRMWARE_LIBRARY_VERSION = 'hermod-firmware-check@0.2.0'
+export const FIRMWARE_BUILD_LIBRARY_VERSION = 'hermod-firmware-build@0.1.0'
 
 export interface FirmwareCheckError {
   code: string
@@ -492,5 +494,63 @@ export function checkFirmwareProject(root: string, checkedAt: string): FirmwareC
     evidence,
     ...(manifest === undefined ? {} : { manifest }),
     checkedAt,
+  }
+}
+
+/** One PlatformIO build result captured on the canvas. */
+export interface FirmwareBuildResult {
+  passed: boolean
+  tool: string
+  library_version: string
+  errors: { code: string; message: string }[]
+  evidence: { kind: string; detail: string }[]
+  details: Record<string, JsonValue>
+  completedAt: string
+}
+
+/** Read back a persisted build result, ignoring malformed contract values. */
+export function readFirmwareBuildResult(
+  value: unknown,
+): FirmwareBuildResult | undefined {
+  if (!isRecord(value)) return undefined
+  if (
+    typeof value.passed !== 'boolean' ||
+    typeof value.tool !== 'string' ||
+    typeof value.library_version !== 'string' ||
+    typeof value.completedAt !== 'string' ||
+    !Array.isArray(value.errors) ||
+    !Array.isArray(value.evidence)
+  ) {
+    return undefined
+  }
+  const errors: FirmwareBuildResult['errors'] = []
+  for (const entry of value.errors) {
+    if (!isRecord(entry) || typeof entry.code !== 'string' || typeof entry.message !== 'string') {
+      return undefined
+    }
+    errors.push({ code: entry.code, message: entry.message })
+  }
+  const evidence: FirmwareBuildResult['evidence'] = []
+  for (const entry of value.evidence) {
+    if (
+      !isRecord(entry) ||
+      typeof entry.kind !== 'string' ||
+      typeof entry.detail !== 'string'
+    ) {
+      return undefined
+    }
+    evidence.push({ kind: entry.kind, detail: entry.detail })
+  }
+  const details = isRecord(value.details)
+    ? (value.details as Record<string, JsonValue>)
+    : {}
+  return {
+    passed: value.passed,
+    tool: value.tool,
+    library_version: value.library_version,
+    errors,
+    evidence,
+    details,
+    completedAt: value.completedAt,
   }
 }

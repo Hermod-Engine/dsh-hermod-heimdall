@@ -325,4 +325,60 @@ describe('workspace projection', () => {
     expect(after.revision).toBe(revision)
     expect(after.history).toHaveLength(history)
   })
+
+  it('derives firmware artifact status from check and build results', () => {
+    const store = makeStore()
+    const service = new HermodCanvasService(store)
+    const canvas = store.open({ stage: 'debug' })
+    service.proposeTree(canvas.id)
+    const checkedAt = '2026-12-03T00:00:00.000Z'
+    store.setContract(canvas.id, {
+      firmwarePath: '/tmp/firmware',
+      firmwareBuild: { environment: 'native' },
+      firmwareCheck: {
+        passed: true,
+        library_version: 'hermod-firmware-check@0.2.0',
+        errors: [],
+        evidence: [],
+        checkedAt,
+      },
+      firmwareBuildResult: {
+        passed: false,
+        tool: 'brokkr_firmware_build',
+        library_version: 'hermod-brokkr-platformio@0.1.0',
+        errors: [{ code: 'FIRMWARE_BUILD_FAILED', message: 'error: board not found' }],
+        evidence: [],
+        details: { exitCode: 1 },
+        completedAt: '2026-12-03T00:01:00.000Z',
+      },
+    })
+
+    const projection = buildWorkspaceProjection(store.get(canvas.id))
+    const firmware = projection.nodes.find((node) => node.artifactKind === 'firmware')!
+    expect(firmware.status).toBe('failed')
+    expect(firmware.firmwareCheck?.passed).toBe(true)
+    expect(firmware.firmwareBuild).toMatchObject({ passed: false })
+    const buildAction = projection.nextActions.find((entry) => entry.id === 'firmware:build')
+    expect(buildAction).toMatchObject({
+      title: '修复并重新构建固件',
+      priority: 'critical',
+      command: { type: 'build-firmware' },
+    })
+
+    store.setContract(canvas.id, {
+      firmwareBuildResult: {
+        passed: true,
+        tool: 'brokkr_firmware_build',
+        library_version: 'hermod-brokkr-platformio@0.1.0',
+        errors: [],
+        evidence: [],
+        details: { exitCode: 0 },
+        completedAt: '2026-12-03T00:02:00.000Z',
+      },
+    })
+    const ready = buildWorkspaceProjection(store.get(canvas.id))
+    const readyFirmware = ready.nodes.find((node) => node.artifactKind === 'firmware')!
+    expect(readyFirmware.status).toBe('ready')
+    expect(ready.nextActions.some((entry) => entry.id === 'firmware:build')).toBe(false)
+  })
 })

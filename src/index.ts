@@ -21,14 +21,22 @@ import { CANVAS_RPC_CHANNEL, registerCanvasRpc } from './canvas-rpc.js'
 import { Config } from './config.js'
 import {
   ELECTRICAL_SERVICE,
+  FIRMWARE_SERVICE,
   MECHANICAL_SERVICE,
   normalizeExecutorResult,
   type ElectricalServiceLike,
   type ExecutorCheckResult,
   type EvidenceRequest,
+  type FirmwareServiceLike,
   type MechanicalServiceLike,
   type StageEvidenceRule,
 } from './executors.js'
+import {
+  FIRMWARE_LIBRARY_VERSION,
+  applyFirmwarePinCheck,
+  checkFirmwareProject,
+  type FirmwarePinSource,
+} from './firmware.js'
 import {
   createAdvanceStageTool,
   createCrossDomainTool,
@@ -119,6 +127,9 @@ export type {
   CanvasCandidate,
   CanvasCandidateOutcome,
   CanvasDiagnosticsOutcome,
+  CanvasFirmwareBuildOutcome,
+  CanvasFirmwareOutcome,
+  CanvasFirmwareRunner,
   CanvasQuoteItem,
   CanvasQuoteOutcome,
   CanvasQuoteRunner,
@@ -134,6 +145,7 @@ export type {
   CanvasManufacturingRunner,
   CanvasGateOutcome,
   CanvasListItem,
+  KnowledgeMetricsRunner,
   CanvasMeshOutcome,
   CanvasMeshRunner,
   CanvasOpenInput,
@@ -148,6 +160,7 @@ export type {
   CanvasServiceFailure,
   CanvasServiceOptions,
   CanvasServiceResult,
+  FirmwareBuildConfig,
   SelectionCandidateInput,
   SelectionReviewBatchOutcome,
   SelectionReviewCardView,
@@ -223,6 +236,7 @@ export {
   EVIDENCE_EXECUTORS,
   EVIDENCE_LEVELS,
   ELECTRICAL_SERVICE,
+  FIRMWARE_SERVICE,
   MECHANICAL_SERVICE,
   normalizeExecutorResult,
 } from './executors.js'
@@ -235,10 +249,30 @@ export type {
   ExecutorCheckResult,
   ExecutorError,
   ExecutorEvidenceItem,
+  FirmwareServiceLike,
   MechanicalServiceLike,
   RunEvidence,
   StageEvidenceRule,
 } from './executors.js'
+export {
+  FIRMWARE_BUILD_LIBRARY_VERSION,
+  FIRMWARE_LIBRARY_VERSION,
+  applyFirmwarePinCheck,
+  checkFirmwarePins,
+  checkFirmwareProject,
+  readFirmwareBuildResult,
+  readFirmwareCheck,
+} from './firmware.js'
+export type {
+  FirmwareBuildResult,
+  FirmwareCheckError,
+  FirmwareCheckEvidence,
+  FirmwareCheckReport,
+  FirmwareManifest,
+  FirmwarePin,
+  FirmwarePinCheck,
+  FirmwarePinSource,
+} from './firmware.js'
 
 export { KNOWLEDGE_SERVICE } from './recommendation.js'
 export type {
@@ -331,6 +365,152 @@ export function apply(ctx: Context, config: Config): void {
       : new MetricsRecorder(config.metricsPath, { warn })
   logger.info('local metrics path=%s', metrics?.path ?? 'disabled')
   const noSignal = new AbortController().signal
+
+  const firmwarePinsFromRaw = (raw: unknown): FirmwarePinSource[] => {
+    if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return []
+    const details = (raw as Record<string, unknown>).details
+    if (typeof details !== 'object' || details === null || Array.isArray(details)) return []
+    const pins = (details as Record<string, unknown>).pins
+    if (!Array.isArray(pins)) return []
+    return pins.flatMap((item) => {
+      if (typeof item !== 'object' || item === null || Array.isArray(item)) return []
+      const record = item as Record<string, unknown>
+      return typeof record.ref === 'string' &&
+        typeof record.pin === 'string' &&
+        typeof record.netName === 'string'
+        ? [{ ref: record.ref, pin: record.pin, netName: record.netName }]
+        : []
+    })
+  }
+
+  const withFirmwareError = (
+    report: ReturnType<typeof checkFirmwareProject>,
+    code: string,
+    message: string,
+  ): ReturnType<typeof checkFirmwareProject> => ({
+    ...report,
+    passed: false,
+    errors: [...report.errors, { code, message }],
+  })
+
+  /**
+   * Firmware evidence: deterministic manifest + optional schematic pin check,
+   * then a Brokkr PlatformIO build when `firmwareBuild` is supplied. The build
+   * is skipped when the manifest already fails, so errors stay actionable.
+   */
+  const runFirmwareEvidence = async (
+    request: EvidenceRequest,
+    signal: AbortSignal,
+  ): Promise<unknown> => {
+    const input = request.input
+    const root =
+      request.path.trim() !== ''
+        ? request.path
+        : typeof input?.projectDir === 'string'
+          ? input.projectDir
+          : ''
+    if (root.trim() === '') {
+      throw new Error('firmwarePath or firmwareBuild.projectDir is required.')
+    }
+
+    let report = checkFirmwareProject(root, new Date().toISOString())
+    const declaredPins = report.manifest?.pins ?? []
+    if (declaredPins.length > 0) {
+      const schematicPath =
+        typeof request.contract?.schematicPath === 'string'
+          ? request.contract.schematicPath.trim()
+          : ''
+      if (schematicPath === '') {
+        report = withFirmwareError(
+          report,
+          'FIRMWARE_SCHEMATIC_MISSING',
+          'manifest 声明了 pins[]，但契约缺少 schematicPath，无法交叉校验引脚。',
+        )
+      } else {
+        const thor = ctx.get(ELECTRICAL_SERVICE) as Partial<ElectricalServiceLike> | undefined
+        if (typeof thor?.exportSchematic !== 'function') {
+          report = withFirmwareError(
+            report,
+            'FIRMWARE_SCHEMATIC_UNAVAILABLE',
+            'hermodElectrical service is not mounted or lacks exportSchematic (Thor missing).',
+          )
+        } else {
+          try {
+            const raw = await thor.exportSchematic(
+              { projectPath: schematicPath },
+              signal,
+            )
+            report = applyFirmwarePinCheck(report, firmwarePinsFromRaw(raw))
+          } catch (error) {
+            if (signal.aborted) signal.throwIfAborted()
+            report = withFirmwareError(
+              report,
+              'FIRMWARE_SCHEMATIC_UNAVAILABLE',
+              error instanceof Error ? error.message : String(error),
+            )
+          }
+        }
+      }
+    }
+
+    let build: ExecutorCheckResult | undefined
+    if (input !== undefined && report.passed) {
+      const service = ctx.get(FIRMWARE_SERVICE) as Partial<FirmwareServiceLike> | undefined
+      if (typeof service?.buildFirmware !== 'function') {
+        throw new Error('hermodFirmware service is not mounted (Brokkr missing).')
+      }
+      build = normalizeExecutorResult(
+        { executor: 'brokkr', check: 'firmware', required: true, level: 'Critical' },
+        await service.buildFirmware(
+          {
+            projectDir:
+              typeof input.projectDir === 'string' && input.projectDir.trim() !== ''
+                ? input.projectDir.trim()
+                : root,
+            ...(typeof input.environment === 'string'
+              ? { environment: input.environment }
+              : {}),
+            ...(typeof input.clean === 'boolean' ? { clean: input.clean } : {}),
+            ...(typeof input.timeoutSeconds === 'number'
+              ? { timeoutSeconds: input.timeoutSeconds }
+              : {}),
+            ...(typeof input.pioPath === 'string' ? { pioPath: input.pioPath } : {}),
+          },
+          signal,
+        ),
+      )
+    }
+
+    return {
+      passed: report.passed && (build?.passed ?? true),
+      tool: build?.tool ?? 'hermod_firmware_check',
+      library_version:
+        build === undefined
+          ? FIRMWARE_LIBRARY_VERSION
+          : `${FIRMWARE_LIBRARY_VERSION}+${build.library_version}`,
+      errors: [
+        ...report.errors.map((error) => ({
+          code: error.code,
+          message: error.message,
+        })),
+        ...(build?.errors ?? []),
+      ],
+      evidence: [
+        ...report.evidence.map((entry) => ({
+          kind: entry.kind,
+          detail: entry.detail,
+        })),
+        ...(build?.evidence ?? []),
+      ],
+      details: {
+        check: report as unknown as JsonValue,
+        ...(build === undefined
+          ? { buildSkipped: report.passed ? 'no_build_config' : 'firmware_check_failed' }
+          : { build: build.details }),
+      },
+    }
+  }
+
   const runEvidence = async (
     rule: StageEvidenceRule,
     request: EvidenceRequest,
@@ -358,7 +538,7 @@ export function apply(ctx: Context, config: Config): void {
           }
           raw = await service.dcAnalysis(request.input ?? {}, effectiveSignal)
         }
-      } else {
+      } else if (rule.executor === 'magni') {
         const service = ctx.get(MECHANICAL_SERVICE) as Partial<MechanicalServiceLike> | undefined
         if (
           service === undefined ||
@@ -389,6 +569,8 @@ export function apply(ctx: Context, config: Config): void {
         } else {
           raw = await service.thermalCheck(request.input ?? {}, effectiveSignal)
         }
+      } else {
+        raw = await runFirmwareEvidence(request, effectiveSignal)
       }
       return normalizeExecutorResult(rule, raw)
     } catch (error) {
@@ -459,6 +641,22 @@ export function apply(ctx: Context, config: Config): void {
         ),
         recommendationStats,
       }
+    },
+    runFirmware: async (request, signal) => {
+      const service = ctx.get(FIRMWARE_SERVICE) as Partial<FirmwareServiceLike> | undefined
+      if (typeof service?.buildFirmware !== 'function') {
+        throw new Error('hermodFirmware service is not mounted (Brokkr missing).')
+      }
+      return await service.buildFirmware(request, signal)
+    },
+    knowledgeMetrics: () => {
+      const knowledge = ctx.get(KNOWLEDGE_SERVICE) as
+        | Partial<RecommendationStatsService>
+        | undefined
+      if (typeof knowledge?.recommendationStats !== 'function') {
+        throw new Error('hermodKnowledge.recommendationStats is not available (Mimir missing).')
+      }
+      return knowledge.recommendationStats()
     },
     runGate: async (input) => {
       const result = await runStageGate(
