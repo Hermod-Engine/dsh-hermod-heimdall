@@ -2095,6 +2095,51 @@ describe('debug sessions', () => {
     )
   })
 
+  it('long-polls canvas revisions for local and external writes', async () => {
+    const path = join(mkdtempSync(join(tmpdir(), 'heimdall-watch-')), 'canvases.sqlite')
+    const first = new HermodCanvasService(
+      new CanvasStore({ persistence: new SqliteCanvasPersistence(path) }),
+      { watchIntervalMs: 10 },
+    )
+    const second = new HermodCanvasService(
+      new CanvasStore({ persistence: new SqliteCanvasPersistence(path) }),
+      { watchIntervalMs: 10 },
+    )
+    const canvas = first.open({ stage: 'sourcing' })
+
+    const immediate = await first.watch(canvas.id, canvas.revision - 1)
+    expect(immediate).toMatchObject({ changed: true, revision: canvas.revision })
+
+    const pending = first.watch(canvas.id, canvas.revision, { timeoutMs: 2000 })
+    const revised = first.revise(canvas.id, { note: 'local' })
+    await expect(pending).resolves.toMatchObject({
+      changed: true,
+      revision: revised.snapshot.revision,
+    })
+
+    const external = first.watch(canvas.id, revised.snapshot.revision, { timeoutMs: 2000 })
+    second.sync()
+    second.revise(canvas.id, { note: 'external' })
+    await expect(external).resolves.toMatchObject({
+      changed: true,
+      revision: revised.snapshot.revision + 1,
+    })
+
+    const timedOut = await first.watch(canvas.id, revised.snapshot.revision + 1, {
+      timeoutMs: 15,
+    })
+    expect(timedOut).toMatchObject({ changed: false })
+
+    const dispatched = await dispatchCanvas(first, 'watch', {
+      canvasId: canvas.id,
+      since: 0,
+      timeoutMs: 100,
+    })
+    expect(dispatched).toMatchObject({ ok: true, value: { changed: true } })
+    first.dispose()
+    second.dispose()
+  })
+
   it('syncs external rows and rejects stale writes across processes', async () => {
     const path = join(mkdtempSync(join(tmpdir(), 'heimdall-multiproc-')), 'canvases.sqlite')
     const first = new HermodCanvasService(

@@ -831,6 +831,7 @@ export function apply(ctx: Context, config: Config): void {
   })
   deps.answerDecision = (canvasId, nodeId, input, expectedRevision) =>
     canvasService.answer(canvasId, nodeId, input, expectedRevision)
+  ctx.effect(() => () => canvasService.dispose())
   ctx.provide(CANVAS_SERVICE, canvasService)
   ctx.inject(['connection', 'webServer'], (scope) => {
     const dispose = registerCanvasRpc(scope, canvasService)

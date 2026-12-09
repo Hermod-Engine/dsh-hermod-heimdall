@@ -984,6 +984,16 @@ export interface CanvasFirmwareBuildOutcome {
   build?: FirmwareBuildResult
 }
 
+/** Result of a long-poll `watch` call; `changed=false` means the timeout elapsed. */
+export interface CanvasWatchResult {
+  canvasId: string
+  revision: number
+  changed: boolean
+  state: CanvasSnapshot['state']
+  stage: CanvasSnapshot['stage']
+  updatedAt: string
+}
+
 /** Read-only Mimir recommendation metrics wired by Heimdall's plugin entry. */
 export type KnowledgeMetricsRunner = () => unknown
 
@@ -998,6 +1008,15 @@ export interface CanvasService {
   diagnostics(canvasId: string): CanvasDiagnosticsOutcome
   /** Read-only knowledge flywheel metrics; never mutates the canvas. */
   knowledgeMetrics(): JsonValue
+  /**
+   * Long-poll until the canvas revision differs from `since`, the timeout
+   * elapses, or the signal aborts. Never mutates revision or emits events.
+   */
+  watch(
+    canvasId: string,
+    since: number,
+    options?: { timeoutMs?: number; signal?: AbortSignal },
+  ): Promise<CanvasWatchResult>
   open(input: CanvasOpenInput): CanvasSnapshot
   /** Generate or replace the engineering suggestion tree from the proposal. */
   proposeTree(
@@ -1307,6 +1326,17 @@ export interface CanvasServiceOptions {
   diagnostics?: () => Record<string, JsonValue>
   /** Knowledge flywheel metrics reader; absent when Mimir is not mounted. */
   knowledgeMetrics?: KnowledgeMetricsRunner
+  /** Server-side poll interval for detecting external revisions (default 1000 ms). */
+  watchIntervalMs?: number
+}
+
+interface CanvasWatcher {
+  canvasId: string
+  since: number
+  done: boolean
+  resolve: (result: CanvasWatchResult) => void
+  timer: ReturnType<typeof setTimeout> | undefined
+  abort: (() => void) | undefined
 }
 
 export class HermodCanvasService implements CanvasService {
@@ -1327,6 +1357,9 @@ export class HermodCanvasService implements CanvasService {
   readonly #stageEvidence: Record<string, StageEvidenceRule[]> | undefined
   readonly #diagnostics: (() => Record<string, JsonValue>) | undefined
   readonly #knowledgeMetrics: KnowledgeMetricsRunner | undefined
+  readonly #watchIntervalMs: number
+  readonly #watchers = new Set<CanvasWatcher>()
+  #watchTimer: ReturnType<typeof setInterval> | undefined
 
   constructor(store: CanvasStore, options: CanvasServiceOptions = {}) {
     this.#store = store
@@ -1346,6 +1379,7 @@ export class HermodCanvasService implements CanvasService {
     this.#stageEvidence = options.stageEvidence
     this.#diagnostics = options.diagnostics
     this.#knowledgeMetrics = options.knowledgeMetrics
+    this.#watchIntervalMs = Math.max(10, options.watchIntervalMs ?? 1000)
   }
 
   #updateTree(
@@ -1478,6 +1512,112 @@ export class HermodCanvasService implements CanvasService {
 
   #emit(action: CanvasEventAction, summary: string, canvas: CanvasSnapshot): void {
     this.#onEvent?.({ at: canvas.updatedAt, action, summary, canvas })
+    this.#checkWatchers()
+  }
+
+  watch(
+    canvasId: string,
+    since: number,
+    options: { timeoutMs?: number; signal?: AbortSignal } = {},
+  ): Promise<CanvasWatchResult> {
+    const immediate = this.#watchResult(canvasId, since)
+    if (immediate.revision !== since) return Promise.resolve(immediate)
+    if (options.signal?.aborted === true) {
+      return Promise.resolve({ ...immediate, changed: false, revision: since })
+    }
+    const timeoutMs = Math.min(Math.max(10, options.timeoutMs ?? 20_000), 30_000)
+    return new Promise((resolve) => {
+      const watcher: CanvasWatcher = {
+        canvasId,
+        since,
+        done: false,
+        resolve: (result) => {
+          if (watcher.done) return
+          watcher.done = true
+          clearTimeout(watcher.timer)
+          if (watcher.abort !== undefined) {
+            options.signal?.removeEventListener('abort', watcher.abort)
+          }
+          this.#watchers.delete(watcher)
+          resolve(result)
+          this.#stopWatchTimerIfIdle()
+        },
+        timer: undefined,
+        abort: undefined,
+      }
+      watcher.timer = setTimeout(() => {
+        watcher.resolve(this.#watchResult(canvasId, since, false))
+      }, timeoutMs)
+      watcher.timer.unref?.()
+      if (options.signal !== undefined) {
+        watcher.abort = () => {
+          watcher.resolve(this.#watchResult(canvasId, since, false))
+        }
+        options.signal.addEventListener('abort', watcher.abort, { once: true })
+      }
+      this.#watchers.add(watcher)
+      this.#startWatchTimer()
+    })
+  }
+
+  #watchResult(canvasId: string, since: number, changed?: boolean): CanvasWatchResult {
+    try {
+      const canvas = this.#store.get(canvasId)
+      return {
+        canvasId,
+        revision: canvas.revision,
+        changed: changed ?? canvas.revision !== since,
+        state: canvas.state,
+        stage: canvas.stage,
+        updatedAt: canvas.updatedAt,
+      }
+    } catch (error) {
+      if (error instanceof CanvasError && error.code === 'CANVAS_NOT_FOUND') {
+        return {
+          canvasId,
+          revision: -1,
+          changed: changed ?? true,
+          state: 'Draft',
+          stage: 'proposal',
+          updatedAt: new Date().toISOString(),
+        }
+      }
+      throw error
+    }
+  }
+
+  #startWatchTimer(): void {
+    if (this.#watchTimer !== undefined) return
+    this.#watchTimer = setInterval(() => {
+      this.#store.syncFromPersistence()
+      this.#checkWatchers()
+    }, this.#watchIntervalMs)
+    this.#watchTimer.unref?.()
+  }
+
+  #stopWatchTimerIfIdle(): void {
+    if (this.#watchers.size > 0 || this.#watchTimer === undefined) return
+    clearInterval(this.#watchTimer)
+    this.#watchTimer = undefined
+  }
+
+  #checkWatchers(): void {
+    if (this.#watchers.size === 0) return
+    for (const watcher of [...this.#watchers]) {
+      const result = this.#watchResult(watcher.canvasId, watcher.since)
+      if (result.revision !== watcher.since) watcher.resolve(result)
+    }
+  }
+
+  /** Release watch timers and resolve pending watchers on plugin disposal. */
+  dispose(): void {
+    if (this.#watchTimer !== undefined) {
+      clearInterval(this.#watchTimer)
+      this.#watchTimer = undefined
+    }
+    for (const watcher of [...this.#watchers]) {
+      watcher.resolve(this.#watchResult(watcher.canvasId, watcher.since, false))
+    }
   }
 
   list(): CanvasListItem[] {
@@ -4008,6 +4148,14 @@ function readOptionalNumber(
   return typeof value === 'number' ? value : undefined
 }
 
+function readNumber(payload: Record<string, unknown>, key: string): number {
+  const value = payload[key]
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    throw new CanvasError('CANVAS_INVALID_INPUT', `Canvas RPC payload needs a numeric ${key}.`)
+  }
+  return value
+}
+
 function readObject(
   payload: Record<string, unknown>,
   key: string,
@@ -4045,6 +4193,13 @@ export async function dispatchCanvas(
         }
       case 'knowledge.metrics':
         return { ok: true, value: service.knowledgeMetrics() }
+      case 'watch': {
+        const timeoutMs = readOptionalNumber(input, 'timeoutMs')
+        const result = await service.watch(readString(input, 'canvasId'), readNumber(input, 'since'), {
+          ...(timeoutMs === undefined ? {} : { timeoutMs }),
+        })
+        return { ok: true, value: result as unknown as JsonValue }
+      }
       case 'open': {
         const stage = readString(input, 'stage')
         if (!isDesignStage(stage)) {
