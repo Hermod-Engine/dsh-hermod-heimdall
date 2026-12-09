@@ -1,11 +1,18 @@
 <p align="center"><img src="https://raw.githubusercontent.com/Hermod-Engine/.github/main/docs/portal/assets/hermod.jpeg" alt="Hermod logo" width="96" height="96"></p>
 
 # dsh-hermod-heimdall
+
 [English](README.md) · [中文](README.zh.md) · [Français](README.fr.md)
 
 > Préversion : Hermod 0.1.0 n'est pas encore publié sur npm ; la bêta s'installe à partir d'archives locales.
 
 Plugin d'orchestration et de portes de validation de Hermod : il maintient la machine à états des étapes de conception, valide les contrats d'étape, génère les nœuds de décision CCS et maintient l'état du canevas. Il ne contient aucune logique de conception électronique ou mécanique.
+
+## Architecture
+
+[![Schéma des portes et états du canevas Heimdall](https://raw.githubusercontent.com/Hermod-Engine/dsh-hermod-heimdall/main/docs/diagrams/gate-flow.fr.svg)](https://raw.githubusercontent.com/Hermod-Engine/dsh-hermod-heimdall/main/docs/diagrams/gate-flow.fr.svg)
+
+*Draft → Proposed → Accepted / Rejected, preuves de porte déterministes et persistance JSON/SQLite sûre en révision.*
 
 ## État actuel (Milestone 20-C : annulation en lot et comparaison inter-canevas des revues)
 

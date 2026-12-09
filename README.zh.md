@@ -1,11 +1,18 @@
 <p align="center"><img src="https://raw.githubusercontent.com/Hermod-Engine/.github/main/docs/portal/assets/hermod.jpeg" alt="Hermod logo" width="96" height="96"></p>
 
 # dsh-hermod-heimdall
+
 [English](README.md) · [中文](README.zh.md) · [Français](README.fr.md)
 
 > 预发布：Hermod 0.1.0 尚未发布到 npm；内测通过本地 tarball 安装。
 
 Hermod 的编排与门禁插件：维护设计阶段状态机、校验阶段契约、生成 CCS 决策节点，并维护画布状态。它不包含任何电子或机械设计逻辑。
+
+## 架构
+
+[![Heimdall 门禁与画布状态图](https://raw.githubusercontent.com/Hermod-Engine/dsh-hermod-heimdall/main/docs/diagrams/gate-flow.zh.svg)](https://raw.githubusercontent.com/Hermod-Engine/dsh-hermod-heimdall/main/docs/diagrams/gate-flow.zh.svg)
+
+*Draft → Proposed → Accepted / Rejected，确定性门禁证据，以及 revision 安全的 JSON/SQLite 持久化。*
 
 ## 当前状态（Milestone 20-C：批量撤销与跨画布复核对比）
 

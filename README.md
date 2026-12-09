@@ -1,11 +1,18 @@
 <p align="center"><img src="https://raw.githubusercontent.com/Hermod-Engine/.github/main/docs/portal/assets/hermod.jpeg" alt="Hermod logo" width="96" height="96"></p>
 
 # dsh-hermod-heimdall
+
 [English](README.md) · [中文](README.zh.md) · [Français](README.fr.md)
 
 > Pre-release: Hermod 0.1.0 is not yet published to npm; the beta installs from local tarballs.
 
 Hermod's orchestration and gate plugin: it maintains the design-stage state machine, validates stage contracts, generates CCS decision nodes and maintains canvas state. It contains no electrical or mechanical design logic.
+
+## Architecture
+
+[![Heimdall gate and canvas state diagram](https://raw.githubusercontent.com/Hermod-Engine/dsh-hermod-heimdall/main/docs/diagrams/gate-flow.en.svg)](https://raw.githubusercontent.com/Hermod-Engine/dsh-hermod-heimdall/main/docs/diagrams/gate-flow.en.svg)
+
+*Draft → Proposed → Accepted / Rejected, deterministic gate evidence, and revision-safe JSON/SQLite persistence.*
 
 ## Current status (Milestone 20-C: batch undo and cross-canvas review comparison)
 
