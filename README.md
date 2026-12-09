@@ -24,6 +24,7 @@ Hermod 的编排与门禁插件：维护设计阶段状态机、校验阶段契�
 - 本地指标：`MetricsRecorder` 把 `gate.run` 与 `canvas.event` 追加到 `$DSH_HOME/hermod-metrics.jsonl`（默认 5 MB，轮转为 `.1`）；只在本机，不上传
 - 诊断包：`canvas.diagnostics` 本地组装画布快照、工程图投影、画布列表、运行时信息、最近 200 条指标、Kvasir 留痕与 `hermodKnowledge.recommendationStats`（Mimir 缺失时为 `null`），返回 `{filename,bundle}` 供画布下载；纯读，不改 revision
 - 共享存储（M23-A）：`canvasBackend: 'file' | 'sqlite'`（默认 `file`）与 `canvasDatabasePath`（默认 `$DSH_HOME/hermod-canvases.sqlite`）。SQLite 后端使用 Node 内置 `node:sqlite`，每个画布一行（`id/revision/state/stage/updated_at/snapshot`），每次变更在 `BEGIN IMMEDIATE` 事务中重写，WAL + `busy_timeout=5000`；初始化失败返回 `CANVAS_STORE_INVALID` 并降级为内存模式，不覆盖未知文件。`CanvasStore` 的 revision CAS 与状态机不因后端改变；JSON 文件模式保留 `.bak` 与原子写入。决策见 `.github/docs/adr/0001-shared-canvas-sqlite.md`。单身份共享（M23-B）：DSH 0.2.2-rc.5 仅提供 `owner` principal，所有已认证客户端共享同一 SQLite 画布；画布客户端轮询 `canvas.list` 自动同步 revision，actor 归属与成员权限留待后续
+- 迁移与备份（M23-C）：`scripts/migrate-store.mjs --source <hermod-canvases.json> --db <db.sqlite> [--dry-run] [--force] [--json]` 把 JSON 画布导入 SQLite（写入后逐画布校验，源文件不动）；`scripts/backup-store.mjs --db <db.sqlite> --out <backup.sqlite> [--force] [--json]` 用 `VACUUM INTO` 生成并读回校验备份。正常保存只 upsert、不删除未见画布；多进程写协调见 ADR 0001（M23-D 按行 CAS）
 
 ## 固件构建（M22-B）
 

@@ -124,6 +124,14 @@ export type {
 } from './design-tree.js'
 export { CANVAS_SERVICE, HermodCanvasService, canvasFailure, dispatchCanvas } from './canvas-service.js'
 export { SqliteCanvasPersistence } from './persistence.js'
+export {
+  STORE_BACKUP_VERSION,
+  STORE_MIGRATION_VERSION,
+  StoreToolError,
+  backupSqliteStore,
+  migrateJsonStoreToSqlite,
+} from './store-tools.js'
+export type { BackupResult, MigrationResult } from './store-tools.js'
 export type { CanvasPersistence } from './canvas.js'
 export type {
   CandidateServiceLike,

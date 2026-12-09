@@ -29,7 +29,7 @@ describe('SqliteCanvasPersistence', () => {
     expect(restored.contract).toEqual({ power: 'USB-C', budget: 5 })
   })
 
-  it('preserves insertion order and removes canvases absent from the save', () => {
+  it('upserts snapshots without deleting rows written by another writer', () => {
     const path = tempDb()
     const persistence = new SqliteCanvasPersistence(path)
     const store = new CanvasStore({ persistence })
@@ -40,9 +40,10 @@ describe('SqliteCanvasPersistence', () => {
     expect(again.ids()).toEqual([one.id, two.id])
 
     persistence.save([again.get(two.id)])
+    expect(persistence.load().map((canvas) => canvas.id)).toEqual([one.id, two.id])
+
+    persistence.replaceAll([again.get(two.id)])
     expect(persistence.load().map((canvas) => canvas.id)).toEqual([two.id])
-    persistence.save([])
-    expect(persistence.load()).toEqual([])
   })
 
   it('skips rows whose snapshot JSON is corrupt', () => {

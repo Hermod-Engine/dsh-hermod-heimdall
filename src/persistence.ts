@@ -11,7 +11,7 @@
  */
 
 import { createRequire } from 'node:module'
-import { mkdirSync } from 'node:fs'
+import { existsSync, mkdirSync, unlinkSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import { CanvasError, parseSnapshot, type CanvasPersistence, type CanvasSnapshot } from './canvas.js'
@@ -43,15 +43,13 @@ CREATE INDEX IF NOT EXISTS canvases_updated_at ON canvases(updated_at);
 export interface SqliteCanvasPersistenceOptions {
   /** Non-fatal diagnostics (skipped rows, corrupted snapshot JSON). */
   warn?: (message: string) => void
+  /** Open without creating the file, schema, or WAL pragmas (verification). */
+  readOnly?: boolean
 }
 
 interface CanvasRow {
   id: string
   snapshot: string
-}
-
-interface IdRow {
-  id: string
 }
 
 /**
@@ -74,15 +72,21 @@ export class SqliteCanvasPersistence implements CanvasPersistence {
     }
     this.path = trimmed === ':memory:' ? trimmed : resolve(trimmed)
     this.#warn = options.warn
-    if (this.path !== ':memory:') {
+    const readOnly = options.readOnly === true
+    if (!readOnly && this.path !== ':memory:') {
       mkdirSync(dirname(this.path), { recursive: true })
     }
     try {
-      this.#db = new (databaseSync())(this.path)
-      this.#db.exec('PRAGMA journal_mode = WAL')
-      this.#db.exec('PRAGMA synchronous = NORMAL')
-      this.#db.exec('PRAGMA busy_timeout = 5000')
-      this.#db.exec(SCHEMA)
+      const Constructor = databaseSync()
+      this.#db = readOnly
+        ? new Constructor(this.path, { readOnly: true })
+        : new Constructor(this.path)
+      if (!readOnly) {
+        this.#db.exec('PRAGMA journal_mode = WAL')
+        this.#db.exec('PRAGMA synchronous = NORMAL')
+        this.#db.exec('PRAGMA busy_timeout = 5000')
+        this.#db.exec(SCHEMA)
+      }
     } catch (error) {
       throw new CanvasError(
         'CANVAS_STORE_INVALID',
@@ -127,14 +131,8 @@ export class SqliteCanvasPersistence implements CanvasPersistence {
   }
 
   save(canvases: CanvasSnapshot[]): void {
-    const keep = new Set(canvases.map((canvas) => canvas.id))
     this.#db.exec('BEGIN IMMEDIATE')
     try {
-      const existing = this.#db.prepare('SELECT id FROM canvases').all() as unknown as IdRow[]
-      const remove = this.#db.prepare('DELETE FROM canvases WHERE id = ?')
-      for (const row of existing) {
-        if (!keep.has(row.id)) remove.run(row.id)
-      }
       const upsert = this.#db.prepare(`
         INSERT INTO canvases (id, revision, state, stage, updated_at, snapshot)
         VALUES (?, ?, ?, ?, ?, ?)
@@ -164,6 +162,62 @@ export class SqliteCanvasPersistence implements CanvasPersistence {
       }
       throw error
     }
+  }
+
+  /**
+   * Replace the whole canvas set in one transaction. Only the migration tool
+   * uses this; normal saves upsert and never delete unseen rows.
+   */
+  replaceAll(canvases: CanvasSnapshot[]): void {
+    this.#db.exec('BEGIN IMMEDIATE')
+    try {
+      this.#db.exec('DELETE FROM canvases')
+      const insert = this.#db.prepare(`
+        INSERT INTO canvases (id, revision, state, stage, updated_at, snapshot)
+        VALUES (?, ?, ?, ?, ?, ?)
+      `)
+      for (const canvas of canvases) {
+        insert.run(
+          canvas.id,
+          canvas.revision,
+          canvas.state,
+          canvas.stage,
+          canvas.updatedAt,
+          JSON.stringify(canvas),
+        )
+      }
+      this.#db.exec('COMMIT')
+    } catch (error) {
+      try {
+        this.#db.exec('ROLLBACK')
+      } catch {
+        // Keep the original error.
+      }
+      throw error
+    }
+  }
+
+  /** Number of persisted canvases. */
+  count(): number {
+    const row = this.#db.prepare('SELECT COUNT(*) AS n FROM canvases').get() as
+      | { n: number }
+      | undefined
+    return row?.n ?? 0
+  }
+
+  /** Snapshot the database with `VACUUM INTO`; never opens a second writer. */
+  backupTo(target: string, options: { force?: boolean } = {}): void {
+    if (existsSync(target)) {
+      if (options.force !== true) {
+        throw new CanvasError(
+          'CANVAS_STORE_INVALID',
+          `Backup target ${target} already exists; pass --force to replace it.`,
+        )
+      }
+      unlinkSync(target)
+    }
+    const literal = resolve(target).replaceAll("'", "''")
+    this.#db.exec(`VACUUM INTO '${literal}'`)
   }
 
   /** Close the database handle; useful for tests and graceful shutdown. */

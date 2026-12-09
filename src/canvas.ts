@@ -27,7 +27,9 @@ export const STORE_VERSION = 'hermod-canvases@1'
 /**
  * Pluggable canvas persistence. Implementations are synchronous: the store
  * keeps the authoritative in-memory state and calls `save` after each
- * mutation. `load` must throw `CanvasError('CANVAS_STORE_INVALID')` when the
+ * mutation. `save` writes the given snapshots but must not delete rows it was
+ * not told about, so multiple writers cannot silently drop each other's
+ * canvases. `load` must throw `CanvasError('CANVAS_STORE_INVALID')` when the
  * backing store cannot be read, so the plugin can fall back to memory without
  * overwriting unknown data.
  */
