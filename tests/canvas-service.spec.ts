@@ -8,6 +8,7 @@ import {
   dispatchCanvas,
 } from '../src/canvas-service.js'
 import { createReviseProposalTool } from '../src/tools.js'
+import { SqliteCanvasPersistence } from '../src/persistence.js'
 import type { Config } from '../src/config.js'
 
 function makeStore(): CanvasStore {
@@ -2092,6 +2093,37 @@ describe('debug sessions', () => {
         }),
       ]),
     )
+  })
+
+  it('syncs external rows and rejects stale writes across processes', async () => {
+    const path = join(mkdtempSync(join(tmpdir(), 'heimdall-multiproc-')), 'canvases.sqlite')
+    const first = new HermodCanvasService(
+      new CanvasStore({ persistence: new SqliteCanvasPersistence(path) }),
+    )
+    const second = new HermodCanvasService(
+      new CanvasStore({ persistence: new SqliteCanvasPersistence(path) }),
+    )
+
+    const created = second.open({ stage: 'sourcing' })
+    const loaded = await dispatchCanvas(first, 'get', { canvasId: created.id })
+    expect(loaded.ok).toBe(true)
+    if (!loaded.ok) return
+    const loadedSnapshot = loaded.value as { revision: number }
+
+    const revised = second.revise(created.id, { note: 'second' }, loadedSnapshot.revision)
+    const synced = await dispatchCanvas(first, 'get', { canvasId: created.id })
+    expect(synced.ok).toBe(true)
+    if (!synced.ok) return
+    expect((synced.value as { revision: number }).revision).toBe(
+      revised.snapshot.revision,
+    )
+
+    const stale = await dispatchCanvas(first, 'revise', {
+      canvasId: created.id,
+      patch: { note: 'first' },
+      expectedRevision: loadedSnapshot.revision,
+    })
+    expect(stale).toMatchObject({ ok: false, error: { code: 'CANVAS_REVISION_CONFLICT' } })
   })
 
   it('exposes knowledge metrics read-only through the dispatcher', async () => {

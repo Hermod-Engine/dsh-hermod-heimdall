@@ -14,7 +14,13 @@ import { createRequire } from 'node:module'
 import { existsSync, mkdirSync, unlinkSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
-import { CanvasError, parseSnapshot, type CanvasPersistence, type CanvasSnapshot } from './canvas.js'
+import {
+  CanvasCasConflictError,
+  CanvasError,
+  parseSnapshot,
+  type CanvasPersistence,
+  type CanvasSnapshot,
+} from './canvas.js'
 
 const require = createRequire(import.meta.url)
 
@@ -130,7 +136,10 @@ export class SqliteCanvasPersistence implements CanvasPersistence {
     return snapshots
   }
 
-  save(canvases: CanvasSnapshot[]): void {
+  save(
+    canvases: CanvasSnapshot[],
+    expectations?: ReadonlyMap<string, number | null>,
+  ): void {
     this.#db.exec('BEGIN IMMEDIATE')
     try {
       const upsert = this.#db.prepare(`
@@ -143,15 +152,56 @@ export class SqliteCanvasPersistence implements CanvasPersistence {
           updated_at = excluded.updated_at,
           snapshot = excluded.snapshot
       `)
+      const insert = this.#db.prepare(`
+        INSERT INTO canvases (id, revision, state, stage, updated_at, snapshot)
+        VALUES (?, ?, ?, ?, ?, ?)
+      `)
+      const update = this.#db.prepare(`
+        UPDATE canvases
+        SET revision = ?, state = ?, stage = ?, updated_at = ?, snapshot = ?
+        WHERE id = ? AND revision = ?
+      `)
+      const readRevision = this.#db.prepare('SELECT revision FROM canvases WHERE id = ?')
+      const currentRevision = (id: string): number | null => {
+        const row = readRevision.get(id) as { revision?: number } | undefined
+        return typeof row?.revision === 'number' ? row.revision : null
+      }
+      const values = (canvas: CanvasSnapshot): [string, number, string, string, string, string] => [
+        canvas.id,
+        canvas.revision,
+        canvas.state,
+        canvas.stage,
+        canvas.updatedAt,
+        JSON.stringify(canvas),
+      ]
       for (const canvas of canvases) {
-        upsert.run(
-          canvas.id,
+        const expected = expectations?.get(canvas.id)
+        if (expectations === undefined) {
+          upsert.run(...values(canvas))
+          continue
+        }
+        if (expected === null || expected === undefined) {
+          try {
+            insert.run(...values(canvas))
+          } catch (error) {
+            const actual = currentRevision(canvas.id)
+            if (actual === null) throw error
+            throw new CanvasCasConflictError(canvas.id, null, actual)
+          }
+          continue
+        }
+        const result = update.run(
           canvas.revision,
           canvas.state,
           canvas.stage,
           canvas.updatedAt,
           JSON.stringify(canvas),
+          canvas.id,
+          expected,
         )
+        if (Number(result.changes) === 0) {
+          throw new CanvasCasConflictError(canvas.id, expected, currentRevision(canvas.id))
+        }
       }
       this.#db.exec('COMMIT')
     } catch (error) {

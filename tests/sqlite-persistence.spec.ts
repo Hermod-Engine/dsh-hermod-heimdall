@@ -96,3 +96,57 @@ describe('SqliteCanvasPersistence', () => {
     expect(store.ids()).toHaveLength(1)
   })
 })
+
+describe('multi-process coordination', () => {
+  function openStores(path: string): { first: CanvasStore; second: CanvasStore } {
+    return {
+      first: new CanvasStore({ persistence: new SqliteCanvasPersistence(path) }),
+      second: new CanvasStore({ persistence: new SqliteCanvasPersistence(path) }),
+    }
+  }
+
+  it('rejects a stale write with CANVAS_REVISION_CONFLICT and adopts the winner', () => {
+    const path = tempDb()
+    const first = new CanvasStore({ persistence: new SqliteCanvasPersistence(path) })
+    const canvas = first.open({ stage: 'sourcing' })
+    const second = new CanvasStore({ persistence: new SqliteCanvasPersistence(path) })
+
+    const winner = second.setContract(canvas.id, { owner: 'second' })
+    expect(winner.revision).toBe(1)
+
+    expect(() => first.setContract(canvas.id, { owner: 'first' })).toThrow(
+      /changed in another session/,
+    )
+    const adopted = first.get(canvas.id)
+    expect(adopted.revision).toBe(1)
+    expect(adopted.contract).toEqual({ owner: 'second' })
+
+    const retried = first.setContract(canvas.id, { owner: 'first' })
+    expect(retried.revision).toBe(2)
+    expect(retried.contract).toEqual({ owner: 'first' })
+  })
+
+  it('syncs external inserts and deletions on demand', () => {
+    const path = tempDb()
+    const { first, second } = openStores(path)
+    const created = second.open({ stage: 'proposal' })
+
+    first.syncFromPersistence()
+    expect(first.ids()).toEqual([created.id])
+
+    const row = new SqliteCanvasPersistence(path)
+    row.replaceAll([])
+    first.syncFromPersistence()
+    expect(first.ids()).toEqual([])
+  })
+
+  it('treats a new-row insert as a conflict when the row already exists', () => {
+    const path = tempDb()
+    const persistence = new SqliteCanvasPersistence(path)
+    const store = new CanvasStore({ persistence })
+    const canvas = store.open({ stage: 'proposal' })
+    expect(() => persistence.save([canvas], new Map([[canvas.id, null]]))).toThrow(
+      /changed in another session/,
+    )
+  })
+})

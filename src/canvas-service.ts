@@ -988,6 +988,8 @@ export interface CanvasFirmwareBuildOutcome {
 export type KnowledgeMetricsRunner = () => unknown
 
 export interface CanvasService {
+  /** Adopt rows written by other processes before handling a request. */
+  sync(): void
   list(): CanvasListItem[]
   get(canvasId: string): CanvasSnapshot
   /** Read-only engineering workspace projection for the graph UI. */
@@ -1505,6 +1507,10 @@ export class HermodCanvasService implements CanvasService {
         : { stageRequirements: this.#stageRequirements }),
       ...(this.#stageEvidence === undefined ? {} : { stageEvidence: this.#stageEvidence }),
     })
+  }
+
+  sync(): void {
+    this.#store.syncFromPersistence()
   }
 
   diagnostics(canvasId: string): CanvasDiagnosticsOutcome {
@@ -4021,6 +4027,7 @@ export async function dispatchCanvas(
 ): Promise<CanvasServiceResult> {
   try {
     const input = isObject(payload) ? payload : {}
+    service.sync()
     switch (endpoint) {
       case 'list':
         return { ok: true, value: service.list() }

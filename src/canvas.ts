@@ -38,7 +38,35 @@ export interface CanvasPersistence {
   /** Backing file path, surfaced in logs and diagnostic bundles. */
   readonly path: string
   load(): CanvasSnapshot[]
-  save(canvases: CanvasSnapshot[]): void
+  /**
+   * Persist snapshots. With `expectations`, each row is written only when its
+   * stored revision still equals the expected value (`null` means "new row");
+   * a mismatch throws `CanvasCasConflictError` and must roll back the batch.
+   * Without expectations, the snapshots are upserted unconditionally.
+   */
+  save(
+    canvases: CanvasSnapshot[],
+    expectations?: ReadonlyMap<string, number | null>,
+  ): void
+}
+
+/** Raised by row-level CAS backends when another writer advanced the row. */
+export class CanvasCasConflictError extends Error {
+  readonly canvasId: string
+  readonly expected: number | null
+  readonly actual: number | null
+
+  constructor(canvasId: string, expected: number | null, actual: number | null) {
+    super(
+      `Canvas ${canvasId} changed in another session (expected revision ${
+        expected ?? 'new'
+      }, found ${actual ?? 'missing'}).`,
+    )
+    this.name = 'CanvasCasConflictError'
+    this.canvasId = canvasId
+    this.expected = expected
+    this.actual = actual
+  }
 }
 
 export type JsonValue =
@@ -422,6 +450,8 @@ export class CanvasStore {
   readonly #path: string | undefined
   readonly #persistence: CanvasPersistence | undefined
   readonly #warn: ((message: string) => void) | undefined
+  /** Revision last observed in the backend, for row-level CAS. */
+  readonly #persistedRevisions = new Map<string, number>()
 
   constructor(options: CanvasStoreOptions = {}) {
     this.#now = options.now ?? (() => new Date().toISOString())
@@ -440,10 +470,69 @@ export class CanvasStore {
     return this.#persistence?.path ?? this.#path
   }
 
+  /**
+   * Replace the in-memory state with the backend after a CAS conflict. The
+   * losing local mutation is discarded; the caller surfaces the conflict.
+   */
+  #reloadFromPersistence(): void {
+    if (this.#persistence === undefined) return
+    try {
+      const loaded = this.#persistence.load()
+      this.#canvases.clear()
+      this.#persistedRevisions.clear()
+      for (const snapshot of loaded) {
+        this.#canvases.set(snapshot.id, snapshot)
+        this.#persistedRevisions.set(snapshot.id, snapshot.revision)
+      }
+    } catch (error) {
+      this.#warn?.(
+        `Failed to reload canvases from ${this.#persistence.path}: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      )
+    }
+  }
+
+  /**
+   * Adopt rows written by other processes. Runs before every canvas RPC so a
+   * shared SQLite deployment sees external revisions; transient backend errors
+   * keep the current in-memory state. Rows deleted externally are dropped.
+   */
+  syncFromPersistence(): void {
+    if (this.#persistence === undefined) return
+    let loaded: CanvasSnapshot[]
+    try {
+      loaded = this.#persistence.load()
+    } catch (error) {
+      this.#warn?.(
+        `Failed to refresh canvases from ${this.#persistence.path}: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      )
+      return
+    }
+    const seen = new Set<string>()
+    for (const snapshot of loaded) {
+      seen.add(snapshot.id)
+      const current = this.#canvases.get(snapshot.id)
+      if (current === undefined || snapshot.revision > current.revision) {
+        this.#canvases.set(snapshot.id, snapshot)
+      }
+      this.#persistedRevisions.set(snapshot.id, snapshot.revision)
+    }
+    for (const id of [...this.#persistedRevisions.keys()]) {
+      if (!seen.has(id)) {
+        this.#canvases.delete(id)
+        this.#persistedRevisions.delete(id)
+      }
+    }
+  }
+
   #load(): void {
     if (this.#persistence !== undefined) {
       for (const snapshot of this.#persistence.load()) {
         this.#canvases.set(snapshot.id, snapshot)
+        this.#persistedRevisions.set(snapshot.id, snapshot.revision)
       }
       return
     }
@@ -483,9 +572,29 @@ export class CanvasStore {
 
   #persist(): void {
     if (this.#persistence !== undefined) {
+      const changes: CanvasSnapshot[] = []
+      const expectations = new Map<string, number | null>()
+      for (const canvas of this.#canvases.values()) {
+        const persisted = this.#persistedRevisions.get(canvas.id)
+        if (persisted === undefined) {
+          changes.push(canvas)
+          expectations.set(canvas.id, null)
+        } else if (persisted !== canvas.revision) {
+          changes.push(canvas)
+          expectations.set(canvas.id, persisted)
+        }
+      }
+      if (changes.length === 0) return
       try {
-        this.#persistence.save([...this.#canvases.values()])
+        this.#persistence.save(changes, expectations)
+        for (const canvas of changes) {
+          this.#persistedRevisions.set(canvas.id, canvas.revision)
+        }
       } catch (error) {
+        if (error instanceof CanvasCasConflictError) {
+          this.#reloadFromPersistence()
+          throw new CanvasError('CANVAS_REVISION_CONFLICT', error.message)
+        }
         this.#warn?.(
           `Failed to persist canvases to ${this.#persistence.path}: ${
             error instanceof Error ? error.message : String(error)
