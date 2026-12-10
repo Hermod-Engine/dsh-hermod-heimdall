@@ -151,6 +151,17 @@ export function normalizeExecutorResult(
 export interface ElectricalServiceLike {
   runErc(request: { projectPath: string }, signal: AbortSignal): Promise<unknown>
   runDrc(request: { projectPath: string }, signal: AbortSignal): Promise<unknown>
+  /** Optional: compile a design spec into a real KiCad schematic and run ERC. */
+  generateSchematic?(
+    request: {
+      spec: Record<string, unknown>
+      outputPath?: string
+      outputDir?: string
+      validate?: boolean
+      kicadCliPath?: string
+    },
+    signal: AbortSignal,
+  ): Promise<unknown>
   /** Optional: export a schematic SVG and parsed netlist for the canvas viewer. */
   exportSchematic?(
     request: { projectPath: string; outputDir?: string },

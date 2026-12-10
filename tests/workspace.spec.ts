@@ -130,6 +130,29 @@ describe('workspace projection', () => {
     expect(mechanical?.drawing).toBeUndefined()
   })
 
+  it('marks a design-generated schematic ready without a drawing record', () => {
+    const { store, snapshot } = proposalCanvas()
+    store.setContract(snapshot.id, {
+      schematicPath: '/designs/schematic.kicad_sch',
+      design: {
+        version: 'hermod-design-spec@0.1.0',
+        generatedAt: '2026-12-03T02:00:00.000Z',
+        schematic: {
+          path: '/designs/schematic.kicad_sch',
+          tool: 'thor_generate_schematic',
+          erc: { passed: true, errors: [], warnings: [] },
+        },
+      },
+    })
+    const projection = buildWorkspaceProjection(store.get(snapshot.id))
+    const schematic = projection.nodes.find((node) => node.artifactKind === 'schematic')
+    expect(schematic?.status).toBe('ready')
+    expect(schematic?.generatedAt).toBe('2026-12-03T02:00:00.000Z')
+    expect(
+      projection.nextActions.find((action) => action.targetId === schematic?.id),
+    ).toBeUndefined()
+  })
+
   it('projects the manufacturing package and its next action', () => {
     const { store, snapshot } = proposalCanvas()
     store.setContract(snapshot.id, { boardPath: '/boards/board.kicad_pcb' })

@@ -14,10 +14,10 @@ Hermod's orchestration and gate plugin: it maintains the design-stage state mach
 
 *Draft → Proposed → Accepted / Rejected, deterministic gate evidence, and revision-safe JSON/SQLite persistence.*
 
-## Current status (Milestone 25-A: requirement-to-design specification)
+## Current status (Milestone 25-B: schematic materialization)
 
 - DSH/Cordis plugin skeleton: `name = 'hermod-heimdall'`, `inject = ['tools']`
-- 7 tools: `hermod_advance_stage`, `hermod_check_cross_domain`, `hermod_generate_design_spec`, `hermod_get_canvas`, `hermod_resolve_decision`, `hermod_resolve_canvas`, `hermod_revise_proposal`
+- 8 tools: `hermod_advance_stage`, `hermod_check_cross_domain`, `hermod_generate_design_spec`, `hermod_generate_design`, `hermod_get_canvas`, `hermod_resolve_decision`, `hermod_resolve_canvas`, `hermod_revise_proposal`
 - Cross-domain consistency gate (M19-A): once contract fields are complete, the `cross_domain` stage performs deterministic checks on the design tree's explicit `provides` / `interface` / `depends` connections — port direction, port type, power-rail voltage (source `voltageOut` vs. target `voltageMin`/`voltageMax`, 0.05 V tolerance), data protocol (specific ports and selection `interfaces` must both support it) — and compares the contract `powerBudget` peak current against the largest `currentMax` of bound power selections. Conflicts generate CCS decision nodes (`interfaces.<edgeId>`) and `Critical` hotspots and block stage advancement; when a selection snapshot is missing or ports are absent it only records "not checked" and never guesses. The check does not parse natural language and does not access the network.
 - Firmware pin consistency (M19-A2): `hermod.firmware.json` adds optional `mcuRef` and `pins[]{pin,net,function?}`; when `pins[]` is declared, `firmware.check` reads the contract `schematicPath`, calls Thor's schematic-exported `pins[]`, filters MCU pins by `mcuRef` and compares nets one by one. Error codes `FIRMWARE_MCU_MISSING`/`FIRMWARE_PIN_DUPLICATE`/`FIRMWARE_PIN_MISSING`/`FIRMWARE_PIN_NET_MISMATCH`/`FIRMWARE_SCHEMATIC_MISSING`/`FIRMWARE_SCHEMATIC_UNAVAILABLE`; results carry `pinCheck{mcuRef,declared,matched,mismatched,missing,unused}`. Deterministic comparison only; no build is executed.
 - Simulated supplier quotes (M19-B1): `quotes.refresh` calls Mimir's supplier adapter (currently a deterministic simulator) for bound primary selections, writes quotes into `DesignSelection.offers`, and the existing BOM rules recompute stock/MOQ/lead-time risk. Supports the `normal`/`shortage`/`price-spike`/`long-lead`/`no-offer` scenarios; a missing adapter returns `CANVAS_QUOTES_UNAVAILABLE`, and invalid payloads or call failures also return structured errors without writing a revision. The live LCSC API adapter will replace it once credentials are configured; the protocol stays the same.
@@ -75,6 +75,7 @@ DSH plugins are Cordis plugins (`apply(ctx, config)`); model-visible tools are r
 | `hermod_advance_stage` | Validates the stage contract; missing fields return `clarification_required` + decision nodes; `cross_domain` also runs the cross-domain consistency check; advances the canvas on pass |
 | `hermod_check_cross_domain` | Read-only cross-domain consistency check returning `passed` / `library_version` / `errors` / `evidence` / `checks`; does not write the canvas |
 | `hermod_generate_design_spec` | Compiles a requirement into a deterministic design specification (blocks, selection types, power tree, interfaces, mechanical envelope, firmware target, artifact plan and gaps); read-only |
+| `hermod_generate_design` | Materializes the design spec into a real KiCad schematic through Thor, runs ERC, writes `schematicPath` and reopens `Draft`; rejects required gaps before calling the executor |
 | `hermod_get_canvas` | Reads the canvas: state, contract, decision nodes, answers, risk hotspots |
 | `hermod_resolve_decision` | Records an engineer's choice: `optionId` / `freeText` / `fieldValue`, optionally written back into the contract |
 | `hermod_resolve_canvas` | Runs `accept` / `reject` on a `Proposed` canvas |
@@ -119,7 +120,11 @@ Design tree editing is pure functions + atomic write-back: `moveCard` changes pa
 
 `buildDesignSpec(contract)` is a pure, deterministic compiler that turns the contract requirement into a design specification: functional blocks with selection types, input/regulated power rails and consumers, typed interfaces, a mechanical envelope and material, a firmware target/language, an artifact plan (`schematic` / `board` / `step` / `firmware` / `bom`, all `planned`) and explicit gaps. It does not select a concrete component, invent a pin map, or claim that an artifact exists.
 
-The `hermod_generate_design_spec` tool and the authenticated `design.spec` RPC expose the same result read-only. `canvasId` reads the stored contract; `requirement` compiles a standalone requirement; when both are supplied the requirement fields override. Unsupported features (camera, motor, LoRa, cellular, Ethernet, industrial buses, audio) become `required` gaps instead of guesses, and defaults such as input voltage or MCU family are recorded in `assumptions`. The compiler writes no canvas revision and emits no events. Artifact materialization is the next milestone.
+The `hermod_generate_design_spec` tool and the authenticated `design.spec` RPC expose the same result read-only. `canvasId` reads the stored contract; `requirement` compiles a standalone requirement; when both are supplied the requirement fields override. Unsupported features (camera, motor, LoRa, cellular, Ethernet, industrial buses, audio) become `required` gaps instead of guesses, and defaults such as input voltage or MCU family are recorded in `assumptions`. The compiler writes no canvas revision and emits no events.
+
+## Schematic materialization (M25-B)
+
+`hermod_generate_design` and the authenticated `design.generate` RPC compile the current contract with `buildDesignSpec`, reject required gaps before touching an executor, then call Thor's `generateSchematic` with a deterministic output path (`$DSH_HOME/hermod-designs/<canvas>/schematic.kicad_sch`). Thor writes the KiCad file and validates it with real ERC; only a passing envelope writes `contract.schematicPath` and `contract.design{version,generatedAt,schematic{path,tool,library_version,componentCount,erc}}`, returns the canvas to `Draft` through CAS and emits the existing `revised` event. Failures (`CANVAS_DESIGN_INCOMPLETE`, `CANVAS_DESIGN_UNAVAILABLE`, `CANVAS_DESIGN_GENERATION_FAILED`) leave the revision and `schematicPath` untouched. The generated circuit is a deterministic scaffold, not a datasheet-accurate design; concrete selections, pin maps and PCB/STEP/firmware artifacts remain separate. Installed-state verification: a real DSH profile generated a 20,490 B schematic for an environmental requirement (9 blocks, 0 gaps), returned revision 1→2 in `Draft`, and real ERC reported 0 errors / 8 library warnings; `canvas.schematic` then loaded 7 components / 5 nets / 23 wires, and the canvas survived a DSH restart.
 
 ## Cross-domain consistency check (M19-A)
 
@@ -361,7 +366,7 @@ npx @deepseek-ai/dsh@0.2.2-rc.5 --patch /tmp/hermod.cordis.yml --profile web --n
 - `src/cross-domain.ts` — cross-domain consistency pure functions, error codes and CCS options
 - `src/selection-review.ts` — deterministic fields, options and evidence for post-upgrade selection review
 - `src/design-spec.ts` — requirement-to-design specification compiler
-- `src/tools.ts` — the 7 tools and model-visible rendering
+- `src/tools.ts` — the 8 tools and model-visible rendering
 - `src/events.ts` — `hermod/canvas-event` contract
 - `src/config.ts` — Schemastery configuration
 - `tests/` — state machine, gates, CCS integration, real `defineTool` execution path

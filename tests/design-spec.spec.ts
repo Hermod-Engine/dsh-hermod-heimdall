@@ -7,8 +7,12 @@ import {
   buildDesignSpec,
   readDesignRequirement,
 } from '../src/design-spec.js'
-import { createGenerateDesignSpecTool } from '../src/tools.js'
+import {
+  createGenerateDesignSpecTool,
+  createGenerateDesignTool,
+} from '../src/tools.js'
 import type { HeimdallToolDeps } from '../src/tools.js'
+import type { CanvasDesignOutcome } from '../src/canvas-service.js'
 import type { Config } from '../src/config.js'
 
 const ENVIRONMENT_NODE: Record<string, JsonValue> = {
@@ -172,5 +176,62 @@ describe('requirement-to-design spec', () => {
   it('rejects a call with neither canvasId nor requirement', async () => {
     const tool = createGenerateDesignSpecTool(toolDeps())
     await expect(tool.execute({}, exec())).rejects.toBeInstanceOf(CanvasError)
+  })
+
+  it('executes design generation through the model tool', async () => {
+    const spec = buildDesignSpec(ENVIRONMENT_NODE)
+    const seen: { canvasId: string; outputPath?: string }[] = []
+    const deps: HeimdallToolDeps = {
+      ...toolDeps(ENVIRONMENT_NODE),
+      generateDesign: async (canvasId, input) => {
+        seen.push({ canvasId, ...(input.outputPath === undefined ? {} : { outputPath: input.outputPath }) })
+        return {
+          snapshot: { id: canvasId, revision: 7, state: 'Draft' },
+          spec,
+          generation: {
+            executor: 'thor',
+            check: 'erc',
+            tool: 'thor_generate_schematic',
+            passed: true,
+            library_version: 'hermod-thor-generate-schematic@0.1.0',
+            errors: [],
+            evidence: [{ kind: 'erc', detail: '0 error(s)' }],
+            details: { schematicPath: '/tmp/schematic.kicad_sch', componentCount: 7 },
+          },
+          schematicPath: '/tmp/schematic.kicad_sch',
+        } as unknown as CanvasDesignOutcome
+      },
+    }
+    const tool = createGenerateDesignTool(deps)
+    const result = (await tool.execute(
+      { canvasId: 'canvas-1', outputPath: '/tmp/requested.kicad_sch' },
+      exec(),
+    )) as {
+      passed: boolean
+      canvasId: string
+      revision: number
+      schematicPath: string
+      specVersion: string
+      generation: { passed: boolean }
+    }
+
+    expect(seen).toEqual([
+      { canvasId: 'canvas-1', outputPath: '/tmp/requested.kicad_sch' },
+    ])
+    expect(result).toMatchObject({
+      passed: true,
+      canvasId: 'canvas-1',
+      revision: 7,
+      schematicPath: '/tmp/schematic.kicad_sch',
+      specVersion: DESIGN_SPEC_VERSION,
+      generation: { passed: true },
+    })
+  })
+
+  it('reports design generation as unavailable without a canvas service', async () => {
+    const tool = createGenerateDesignTool(toolDeps(ENVIRONMENT_NODE))
+    await expect(
+      tool.execute({ canvasId: 'canvas-1' }, exec()),
+    ).rejects.toMatchObject({ code: 'CANVAS_DESIGN_UNAVAILABLE' })
   })
 })

@@ -393,6 +393,21 @@ function partsSource(snapshot: CanvasSnapshot): string | undefined {
   return `parts:${parts.length}`
 }
 
+function designSchematic(
+  contract: Record<string, unknown>,
+): { generatedAt?: string; ercPassed: boolean } | undefined {
+  const design = isRecord(contract.design) ? contract.design : undefined
+  const schematic = design !== undefined && isRecord(design.schematic)
+    ? design.schematic
+    : undefined
+  if (design === undefined || schematic === undefined) return undefined
+  const erc = isRecord(schematic.erc) ? schematic.erc : undefined
+  return {
+    ...(typeof design.generatedAt === 'string' ? { generatedAt: design.generatedAt } : {}),
+    ercPassed: erc?.passed === true,
+  }
+}
+
 function artifactStatus(
   snapshot: CanvasSnapshot,
   kind: WorkspaceArtifactKind,
@@ -440,6 +455,7 @@ function artifactStatus(
   const stage: DesignStage =
     kind === 'schematic' || kind === 'pcb' ? 'electrical' : 'mechanical'
   const report = latestReport(snapshot, stage)
+  const design = kind === 'schematic' ? designSchematic(snapshot.contract) : undefined
   const failed = record?.passed === false || (report !== undefined && !report.passed)
   if (failed) {
     return {
@@ -449,10 +465,14 @@ function artifactStatus(
     }
   }
   const source = artifactSource(snapshot, kind)
-  if (source !== undefined && (record?.passed === true || report?.passed === true)) {
+  if (
+    source !== undefined &&
+    (record?.passed === true || report?.passed === true || design?.ercPassed === true)
+  ) {
+    const generatedAt = record?.at ?? design?.generatedAt
     return {
       status: 'ready',
-      ...(record?.at === undefined ? {} : { generatedAt: record.at }),
+      ...(generatedAt === undefined ? {} : { generatedAt }),
       ...(report === undefined ? {} : { evidenceAt: report.at }),
     }
   }

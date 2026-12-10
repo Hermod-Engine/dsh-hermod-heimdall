@@ -34,6 +34,7 @@ import {
   type DesignSpecGap,
 } from './design-spec.js'
 import type { CanvasStore } from './canvas.js'
+import type { CanvasDesignOutcome } from './canvas-service.js'
 
 export interface HeimdallToolDeps {
   store: CanvasStore
@@ -55,6 +56,11 @@ export interface HeimdallToolDeps {
     input: { optionId?: string; freeText?: string; fieldValue?: JsonValue },
     expectedRevision?: number,
   ) => Promise<CanvasSnapshot>
+  /** Canvas-service design materialization; absent in pure unit tests. */
+  generateDesign?: (
+    canvasId: string,
+    input: { outputPath?: string; expectedRevision?: number },
+  ) => Promise<CanvasDesignOutcome>
 }
 
 /** @deprecated Use HeimdallToolDeps. */
@@ -577,6 +583,81 @@ export function createGenerateDesignSpecTool(deps: HeimdallToolDeps): ToolDefini
         version: DESIGN_SPEC_VERSION,
         spec: spec as unknown as Record<string, JsonValue>,
         gaps: spec.gaps as unknown as DesignSpecGap[],
+      }
+    },
+  })
+}
+
+export function createGenerateDesignTool(deps: HeimdallToolDeps): ToolDefinition {
+  return defineTool({
+    name: 'hermod_generate_design',
+    description:
+      'Materialize the design specification into a real KiCad schematic through Thor, run kicad-cli ERC, and write schematicPath back to the canvas as Draft. Rejects incomplete specifications with required gaps and never fabricates ERC results; if KiCad or Thor is missing the tool fails with structured evidence.',
+    parameters: {
+      canvasId: {
+        type: 'string',
+        required: true,
+        description: 'Canvas whose contract supplies the requirement.',
+      },
+      outputPath: {
+        type: 'string',
+        description:
+          'Optional .kicad_sch path; defaults to $DSH_HOME/hermod-designs/<canvas>/schematic.kicad_sch.',
+      },
+      expectedRevision: {
+        type: 'integer',
+        description: 'Optional revision CAS for the contract write.',
+      },
+    },
+    output: {
+      schema: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          passed: { type: 'boolean', required: true },
+          canvasId: { type: 'string', required: true },
+          revision: { type: 'integer', required: true },
+          state: { type: 'string', required: true },
+          schematicPath: { type: 'string', required: true },
+          specVersion: { type: 'string', required: true },
+          generation: { type: 'object', required: true, additionalProperties: true },
+        },
+      },
+      render: (_args, value) => {
+        const result = value as {
+          passed: boolean
+          schematicPath: string
+          revision: number
+        }
+        return [
+          {
+            type: 'text',
+            text: `${result.passed ? 'PASS' : 'FAIL'} design generation: ${result.schematicPath} (canvas rev ${result.revision}).`,
+          },
+        ]
+      },
+    },
+    async execute(args) {
+      if (deps.generateDesign === undefined) {
+        throw new CanvasError(
+          'CANVAS_DESIGN_UNAVAILABLE',
+          'Design generation is not wired; mount Thor and Heimdall\'s canvas service.',
+        )
+      }
+      const outcome = await deps.generateDesign(args.canvasId, {
+        ...(args.outputPath === undefined ? {} : { outputPath: args.outputPath }),
+        ...(args.expectedRevision === undefined
+          ? {}
+          : { expectedRevision: args.expectedRevision }),
+      })
+      return {
+        passed: outcome.generation.passed,
+        canvasId: outcome.snapshot.id,
+        revision: outcome.snapshot.revision,
+        state: outcome.snapshot.state,
+        schematicPath: outcome.schematicPath,
+        specVersion: outcome.spec.version,
+        generation: outcome.generation as unknown as Record<string, JsonValue>,
       }
     },
   })

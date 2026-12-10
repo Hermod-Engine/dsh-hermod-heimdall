@@ -9,6 +9,7 @@
 
 import { createHash } from 'node:crypto'
 import { readFileSync, statSync } from 'node:fs'
+import { join } from 'node:path'
 import {
   CanvasError,
   CanvasStore,
@@ -957,6 +958,14 @@ export interface CanvasFirmwareOutcome {
   report: FirmwareCheckReport
 }
 
+/** Requirement -> design spec -> real KiCad schematic, validated by Thor ERC. */
+export interface CanvasDesignOutcome {
+  snapshot: CanvasSnapshot
+  spec: DesignSpec
+  generation: ReturnType<typeof normalizeExecutorResult>
+  schematicPath: string
+}
+
 /** PlatformIO build configuration supplied by the contract or the caller. */
 export interface FirmwareBuildConfig {
   projectDir?: string
@@ -967,6 +976,15 @@ export interface FirmwareBuildConfig {
 }
 
 /** Brokkr build runner; absent when the firmware executor is not mounted. */
+export type CanvasGenerateSchematicRunner = (
+  request: {
+    spec: Record<string, JsonValue>
+    outputPath: string
+    validate?: boolean
+  },
+  signal: AbortSignal,
+) => Promise<unknown>
+
 export type CanvasFirmwareRunner = (
   request: {
     projectDir: string
@@ -1007,6 +1025,12 @@ export interface CanvasService {
   workspace(canvasId: string): WorkspaceProjection
   /** Deterministic requirement-to-design specification; never mutates the canvas. */
   designSpec(canvasId: string): DesignSpec
+  /** Materialize a real KiCad schematic from the design spec and reopen Draft. */
+  generateDesign(
+    canvasId: string,
+    input?: { outputPath?: string; expectedRevision?: number },
+    signal?: AbortSignal,
+  ): Promise<CanvasDesignOutcome>
   /** Build a local-only diagnostic bundle; never mutates the canvas. */
   diagnostics(canvasId: string): CanvasDiagnosticsOutcome
   /** Read-only knowledge flywheel metrics; never mutates the canvas. */
@@ -1307,6 +1331,8 @@ export interface CanvasServiceOptions {
   runMesh?: CanvasMeshRunner
   /** Schematic runner; absent when Thor does not expose exportSchematic. */
   runSchematic?: CanvasSchematicRunner
+  /** Design generator; absent when Thor does not expose generateSchematic. */
+  runGenerateSchematic?: CanvasGenerateSchematicRunner
   /** Drawing runner; absent in contexts without Thor/Magni wiring. */
   runDrawing?: CanvasDrawingRunner
   /** Candidate runner; absent when Mimir is not mounted. */
@@ -1331,6 +1357,8 @@ export interface CanvasServiceOptions {
   knowledgeMetrics?: KnowledgeMetricsRunner
   /** Server-side poll interval for detecting external revisions (default 1000 ms). */
   watchIntervalMs?: number
+  /** Root directory for generated design artifacts (default $DSH_HOME/hermod-designs). */
+  designRoot?: string
 }
 
 interface CanvasWatcher {
@@ -1349,6 +1377,7 @@ export class HermodCanvasService implements CanvasService {
   readonly #runGate: CanvasGateRunner | undefined
   readonly #runMesh: CanvasMeshRunner | undefined
   readonly #runSchematic: CanvasSchematicRunner | undefined
+  readonly #runGenerateSchematic: CanvasGenerateSchematicRunner | undefined
   readonly #runDrawing: CanvasDrawingRunner | undefined
   readonly #runCandidates: CanvasCandidateRunner | undefined
   readonly #runQuotes: CanvasQuoteRunner | undefined
@@ -1361,6 +1390,7 @@ export class HermodCanvasService implements CanvasService {
   readonly #diagnostics: (() => Record<string, JsonValue>) | undefined
   readonly #knowledgeMetrics: KnowledgeMetricsRunner | undefined
   readonly #watchIntervalMs: number
+  readonly #designRoot: string
   readonly #watchers = new Set<CanvasWatcher>()
   #watchTimer: ReturnType<typeof setInterval> | undefined
 
@@ -1371,6 +1401,7 @@ export class HermodCanvasService implements CanvasService {
     this.#runGate = options.runGate
     this.#runMesh = options.runMesh
     this.#runSchematic = options.runSchematic
+    this.#runGenerateSchematic = options.runGenerateSchematic
     this.#runDrawing = options.runDrawing
     this.#runCandidates = options.runCandidates
     this.#runQuotes = options.runQuotes
@@ -1383,6 +1414,8 @@ export class HermodCanvasService implements CanvasService {
     this.#diagnostics = options.diagnostics
     this.#knowledgeMetrics = options.knowledgeMetrics
     this.#watchIntervalMs = Math.max(10, options.watchIntervalMs ?? 1000)
+    this.#designRoot =
+      options.designRoot ?? join(process.env.DSH_HOME ?? '.hermod', 'hermod-designs')
   }
 
   #updateTree(
@@ -1654,6 +1687,98 @@ export class HermodCanvasService implements CanvasService {
 
   designSpec(canvasId: string): DesignSpec {
     return buildDesignSpec(this.#store.get(canvasId).contract)
+  }
+
+  async generateDesign(
+    canvasId: string,
+    input: { outputPath?: string; expectedRevision?: number } = {},
+    signal?: AbortSignal,
+  ): Promise<CanvasDesignOutcome> {
+    const canvas = this.#store.get(canvasId)
+    const spec = buildDesignSpec(canvas.contract)
+    const requiredGaps = spec.gaps.filter((gap) => gap.required)
+    if (requiredGaps.length > 0) {
+      throw new CanvasError(
+        'CANVAS_DESIGN_INCOMPLETE',
+        `Design specification is incomplete: ${requiredGaps
+          .map((gap) => gap.field)
+          .join(', ')}.`,
+      )
+    }
+    if (this.#runGenerateSchematic === undefined) {
+      throw new CanvasError(
+        'CANVAS_DESIGN_UNAVAILABLE',
+        'hermodElectrical.generateSchematic is not available (Thor missing or too old).',
+      )
+    }
+    const safeCanvasId = canvasId.replace(/[^A-Za-z0-9_-]+/g, '_')
+    const outputPath =
+      input.outputPath ?? join(this.#designRoot, safeCanvasId, 'schematic.kicad_sch')
+
+    let raw: unknown
+    try {
+      raw = await this.#runGenerateSchematic(
+        {
+          spec: spec as unknown as Record<string, JsonValue>,
+          outputPath,
+          validate: true,
+        },
+        signal ?? new AbortController().signal,
+      )
+    } catch (error) {
+      throw new CanvasError(
+        'CANVAS_DESIGN_GENERATION_FAILED',
+        error instanceof Error ? error.message : String(error),
+      )
+    }
+
+    let generation: ReturnType<typeof normalizeExecutorResult>
+    try {
+      generation = normalizeExecutorResult(
+        { executor: 'thor', check: 'erc', required: true, level: 'Critical' },
+        raw,
+      )
+    } catch (error) {
+      throw new CanvasError(
+        'CANVAS_DESIGN_GENERATION_FAILED',
+        error instanceof Error ? error.message : String(error),
+      )
+    }
+    if (!generation.passed) {
+      throw new CanvasError(
+        'CANVAS_DESIGN_GENERATION_FAILED',
+        generation.errors.map((error) => `${error.code}: ${error.message}`).join('; ') ||
+          'Schematic generation failed.',
+      )
+    }
+
+    const generatedPath =
+      typeof generation.details.schematicPath === 'string'
+        ? generation.details.schematicPath
+        : outputPath
+    const snapshot = this.#store.setContract(
+      canvasId,
+      {
+        schematicPath: generatedPath,
+        design: {
+          version: spec.version,
+          generatedAt: new Date().toISOString(),
+          schematic: {
+            path: generatedPath,
+            tool: generation.tool,
+            library_version: generation.library_version,
+            componentCount:
+              typeof generation.details.componentCount === 'number'
+                ? generation.details.componentCount
+                : null,
+            erc: generation.details.erc ?? null,
+          },
+        },
+      },
+      input.expectedRevision,
+    )
+    this.#emit('revised', `设计原理图已生成：${generatedPath}`, snapshot)
+    return { snapshot, spec, generation, schematicPath: generatedPath }
   }
 
   sync(): void {
@@ -4198,6 +4323,30 @@ export async function dispatchCanvas(
           ok: true,
           value: service.designSpec(readString(input, 'canvasId')) as unknown as JsonValue,
         }
+      case 'design.generate': {
+        const value = await service.generateDesign(
+          readString(input, 'canvasId'),
+          {
+            ...(typeof input.outputPath === 'string' ? { outputPath: input.outputPath } : {}),
+            ...(readOptionalNumber(input, 'expectedRevision') === undefined
+              ? {}
+              : { expectedRevision: readOptionalNumber(input, 'expectedRevision') }),
+          },
+        )
+        return { ok: true, value: value as unknown as JsonValue }
+      }
+      case 'design.generate': {
+        const value = await service.generateDesign(
+          readString(input, 'canvasId'),
+          {
+            ...(typeof input.outputPath === 'string' ? { outputPath: input.outputPath } : {}),
+            ...(readOptionalNumber(input, 'expectedRevision') === undefined
+              ? {}
+              : { expectedRevision: readOptionalNumber(input, 'expectedRevision') }),
+          },
+        )
+        return { ok: true, value: value as unknown as JsonValue }
+      }
       case 'diagnostics':
         return {
           ok: true,

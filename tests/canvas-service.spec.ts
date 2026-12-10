@@ -2235,4 +2235,150 @@ describe('debug sessions', () => {
     })
     expect(service.get(canvas.id).revision).toBe(canvas.revision)
   })
+
+  it('generates a real schematic and writes schematicPath back as Draft', async () => {
+    const store = makeStore()
+    const root = mkdtempSync(join(tmpdir(), 'hermod-design-'))
+    const seen: { spec: Record<string, unknown>; outputPath: string; validate?: boolean }[] = []
+    const service = new HermodCanvasService(store, {
+      designRoot: root,
+      runGenerateSchematic: async (request) => {
+        seen.push(request)
+        return {
+          passed: true,
+          tool: 'thor_generate_schematic',
+          library_version: 'hermod-thor-generate-schematic@0.1.0',
+          evidence: [{ kind: 'erc', detail: '0 error(s)' }],
+          errors: [],
+          details: {
+            schematicPath: request.outputPath,
+            componentCount: 7,
+            erc: { passed: true, errors: [] },
+          },
+        }
+      },
+    })
+    const canvas = service.open({
+      stage: 'proposal',
+      contract: {
+        requirement: {
+          name: 'Environmental Node',
+          useCase: 'Temperature monitoring over USB 5 V.',
+          power: 'USB 5 V',
+          interfaces: 'I2C',
+        },
+      },
+    })
+
+    const outcome = await service.generateDesign(canvas.id)
+    expect(seen).toHaveLength(1)
+    expect(seen[0]?.validate).toBe(true)
+    expect(seen[0]?.spec.blocks).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ id: 'power-input' }),
+        expect.objectContaining({ id: 'mcu' }),
+      ]),
+    )
+    expect(seen[0]?.outputPath).toBe(join(root, canvas.id, 'schematic.kicad_sch'))
+    expect(outcome.schematicPath).toBe(seen[0]?.outputPath)
+    expect(outcome.generation.passed).toBe(true)
+    expect(outcome.snapshot.state).toBe('Draft')
+    expect(outcome.snapshot.revision).toBe(canvas.revision + 1)
+    expect(outcome.snapshot.contract.schematicPath).toBe(outcome.schematicPath)
+    expect(outcome.snapshot.contract.design).toMatchObject({
+      version: 'hermod-design-spec@0.1.0',
+      schematic: {
+        path: outcome.schematicPath,
+        tool: 'thor_generate_schematic',
+        componentCount: 7,
+      },
+    })
+    rmSync(root, { recursive: true, force: true })
+  })
+
+  it('rejects incomplete design specs before calling the executor', async () => {
+    const store = makeStore()
+    let called = 0
+    const service = new HermodCanvasService(store, {
+      runGenerateSchematic: async () => {
+        called += 1
+        return { passed: true }
+      },
+    })
+    const canvas = service.open({ stage: 'proposal' })
+
+    await expect(service.generateDesign(canvas.id)).rejects.toMatchObject({
+      code: 'CANVAS_DESIGN_INCOMPLETE',
+    })
+    expect(called).toBe(0)
+  })
+
+  it('returns a structured failure when schematic generation fails', async () => {
+    const store = makeStore()
+    const service = new HermodCanvasService(store, {
+      runGenerateSchematic: async () => ({
+        passed: false,
+        tool: 'thor_generate_schematic',
+        library_version: 'hermod-thor-generate-schematic@0.1.0',
+        evidence: [],
+        errors: [{ code: 'ERC_ERROR', message: 'pin_not_connected: R1' }],
+        details: {},
+      }),
+    })
+    const canvas = service.open({
+      stage: 'proposal',
+      contract: {
+        requirement: {
+          name: 'Failing Node',
+          useCase: 'Temperature monitoring over USB 5 V.',
+          power: 'USB 5 V',
+        },
+      },
+    })
+
+    await expect(service.generateDesign(canvas.id)).rejects.toMatchObject({
+      code: 'CANVAS_DESIGN_GENERATION_FAILED',
+      message: expect.stringContaining('ERC_ERROR'),
+    })
+    expect(service.get(canvas.id).revision).toBe(canvas.revision)
+    expect(service.get(canvas.id).contract.schematicPath).toBeUndefined()
+  })
+
+  it('dispatches design.generate with the generated schematic path', async () => {
+    const store = makeStore()
+    const root = mkdtempSync(join(tmpdir(), 'hermod-design-'))
+    const service = new HermodCanvasService(store, {
+      designRoot: root,
+      runGenerateSchematic: async (request) => ({
+        passed: true,
+        tool: 'thor_generate_schematic',
+        library_version: 'hermod-thor-generate-schematic@0.1.0',
+        evidence: [],
+        errors: [],
+        details: { schematicPath: request.outputPath, componentCount: 5, erc: { passed: true } },
+      }),
+    })
+    const canvas = service.open({
+      stage: 'proposal',
+      contract: {
+        requirement: {
+          name: 'Dispatch Node',
+          useCase: 'Temperature monitoring over USB 5 V.',
+          power: 'USB 5 V',
+        },
+      },
+    })
+
+    const dispatched = await dispatchCanvas(service, 'design.generate', {
+      canvasId: canvas.id,
+    })
+    expect(dispatched.ok).toBe(true)
+    if (!dispatched.ok) return
+    expect(dispatched.value).toMatchObject({
+      schematicPath: join(root, canvas.id, 'schematic.kicad_sch'),
+      spec: { version: 'hermod-design-spec@0.1.0' },
+      generation: { passed: true },
+    })
+    rmSync(root, { recursive: true, force: true })
+  })
 })

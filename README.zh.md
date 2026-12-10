@@ -14,10 +14,10 @@ Hermod 的编排与门禁插件：维护设计阶段状态机、校验阶段契�
 
 *Draft → Proposed → Accepted / Rejected，确定性门禁证据，以及 revision 安全的 JSON/SQLite 持久化。*
 
-## 当前状态（Milestone 25-A：需求到设计规格）
+## 当前状态（Milestone 25-B：原理图物化）
 
 - DSH/Cordis 插件骨架：`name = 'hermod-heimdall'`，`inject = ['tools']`
-- 7 个工具：`hermod_advance_stage`、`hermod_check_cross_domain`、`hermod_generate_design_spec`、`hermod_get_canvas`、`hermod_resolve_decision`、`hermod_resolve_canvas`、`hermod_revise_proposal`
+- 8 个工具：`hermod_advance_stage`、`hermod_check_cross_domain`、`hermod_generate_design_spec`、`hermod_generate_design`、`hermod_get_canvas`、`hermod_resolve_decision`、`hermod_resolve_canvas`、`hermod_revise_proposal`
 - 跨域一致性门禁（M19-A）：`cross_domain` 阶段在契约字段齐全后，对设计树的 `provides` / `interface` / `depends` 显式连接做确定性检查——端口方向、端口类型、电源轨电压（源 `voltageOut` 对目标 `voltageMin`/`voltageMax`，0.05 V 容差）、数据协议（特定端口与选型 `interfaces` 必须同时支持），并把契约 `powerBudget` 峰值电流与已绑定电源的最大 `currentMax` 对照。冲突生成 CCS 决策节点（`interfaces.<edgeId>`）与 `Critical` 热点，阻断阶段推进；无选型快照或缺少端口时只记录“未检查”，不猜测。检查不解析自然语言、不访问网络。
 - 固件引脚一致性（M19-A2）：`hermod.firmware.json` 新增可选 `mcuRef` 与 `pins[]{pin,net,function?}`；`firmware.check` 在声明 `pins[]` 时读取契约 `schematicPath`，调用 Thor 原理图导出的 `pins[]`，按 `mcuRef` 过滤 MCU 引脚并逐条比对网络。错误码 `FIRMWARE_MCU_MISSING`/`FIRMWARE_PIN_DUPLICATE`/`FIRMWARE_PIN_MISSING`/`FIRMWARE_PIN_NET_MISMATCH`/`FIRMWARE_SCHEMATIC_MISSING`/`FIRMWARE_SCHEMATIC_UNAVAILABLE`；结果带 `pinCheck{mcuRef,declared,matched,mismatched,missing,unused}`。只做确定性比对，不执行构建。
 - 模拟供应商报价（M19-B1）：`quotes.refresh` 对已绑定主选型调用 Mimir 的供应商适配器（当前为确定性模拟器），把报价写入 `DesignSelection.offers`，由既有 BOM 规则重算库存/MOQ/交期风险。支持 `normal`/`shortage`/`price-spike`/`long-lead`/`no-offer` 场景；适配器缺失返回 `CANVAS_QUOTES_UNAVAILABLE`，非法载荷或调用失败同样结构化返回且不写 revision。真实立创 API 适配器待凭证配置后替换，协议不变。
@@ -75,6 +75,7 @@ DSH 插件是 Cordis 插件（`apply(ctx, config)`），模型可见工具用 `c
 | `hermod_advance_stage` | 校验阶段契约；缺失字段返回 `clarification_required` + 决策节点；`cross_domain` 还会运行跨域一致性检查；通过后推进画布 |
 | `hermod_check_cross_domain` | 只读运行跨域一致性检查，返回 `passed` / `library_version` / `errors` / `evidence` / `checks`，不写画布 |
 | `hermod_generate_design_spec` | 把需求编译为确定性设计规格（功能块、选型类型、电源树、接口、机械包络、固件目标、产物计划与缺口）；只读 |
+| `hermod_generate_design` | 经 Thor 把设计规格物化为真实 KiCad 原理图、运行 ERC、写回 `schematicPath` 并回到 `Draft`；调用执行器前拒绝必填缺口 |
 | `hermod_get_canvas` | 读取画布：状态、契约、决策节点、解答、风险热点 |
 | `hermod_resolve_decision` | 记录工程师选择：`optionId` / `freeText` / `fieldValue`，可写回契约 |
 | `hermod_resolve_canvas` | 对 `Proposed` 画布执行 `accept` / `reject` |
@@ -119,7 +120,11 @@ interface CanvasSnapshot {
 
 `buildDesignSpec(contract)` 是纯函数、确定性编译器：把契约中的需求编译为设计规格，包括带选型类型的功能块、输入/稳压电源轨与负载、类型化接口、机械包络与材料、固件目标/语言、产物计划（`schematic` / `board` / `step` / `firmware` / `bom`，均为 `planned`）以及显式缺口。它不会选定具体元件、不会编造引脚映射，也不会声称产物已经存在。
 
-`hermod_generate_design_spec` 模型工具与认证 `design.spec` RPC 只读暴露同一结果。传 `canvasId` 读取画布契约；传 `requirement` 编译独立需求；两者同时提供时需求字段覆盖契约。相机、电机、LoRa、蜂窝、以太网、工业总线、音频等不支持能力会成为 `required` 缺口，而不是被猜测；输入电压、MCU 家族等默认值写入 `assumptions`。编译器不写画布 revision、不发事件。产物物化是下一里程碑。
+`hermod_generate_design_spec` 模型工具与认证 `design.spec` RPC 只读暴露同一结果。传 `canvasId` 读取画布契约；传 `requirement` 编译独立需求；两者同时提供时需求字段覆盖契约。相机、电机、LoRa、蜂窝、以太网、工业总线、音频等不支持能力会成为 `required` 缺口，而不是被猜测；输入电压、MCU 家族等默认值写入 `assumptions`。编译器不写画布 revision、不发事件。
+
+## 原理图物化（M25-B）
+
+`hermod_generate_design` 与认证 `design.generate` RPC 先对当前契约运行 `buildDesignSpec`，在调用执行器前拒绝必填缺口，再用确定性输出路径（`$DSH_HOME/hermod-designs/<canvas>/schematic.kicad_sch`）调用 Thor 的 `generateSchematic`。Thor 写出 KiCad 文件并用真实 ERC 校验；只有通过的信封才会写入 `contract.schematicPath` 与 `contract.design{version,generatedAt,schematic{path,tool,library_version,componentCount,erc}}`，通过 CAS 回到 `Draft` 并发出既有 `revised` 事件。失败（`CANVAS_DESIGN_INCOMPLETE`、`CANVAS_DESIGN_UNAVAILABLE`、`CANVAS_DESIGN_GENERATION_FAILED`）不改变 revision 与 `schematicPath`。生成的电路是确定性脚手架，不是数据手册级设计；具体选型、引脚映射与 PCB/STEP/固件产物仍分开处理。安装态验证：真实 DSH profile 为环境监测需求生成 20,490 B 原理图（9 个功能块、0 缺口），revision 1→2 且保持 `Draft`，真实 ERC 为 0 error / 8 library warning；`canvas.schematic` 随后加载 7 元件 / 5 网络 / 23 条导线，DSH 重启后画布仍在。
 
 ## 跨域一致性检查（M19-A）
 
@@ -361,7 +366,7 @@ npx @deepseek-ai/dsh@0.2.2-rc.5 --patch /tmp/hermod.cordis.yml --profile web --n
 - `src/cross-domain.ts` — 跨域一致性纯函数、错误码与 CCS 选项
 - `src/selection-review.ts` — 升级后选型复核的确定性字段、选项与证据
 - `src/design-spec.ts` — 需求到设计规格编译器
-- `src/tools.ts` — 7 个工具与模型可见渲染
+- `src/tools.ts` — 8 个工具与模型可见渲染
 - `src/events.ts` — `hermod/canvas-event` 契约
 - `src/config.ts` — Schemastery 配置
 - `tests/` — 状态机、门禁、CCS 集成、真实 `defineTool` 执行链路
