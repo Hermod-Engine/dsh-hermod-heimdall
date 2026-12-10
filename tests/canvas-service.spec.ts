@@ -2344,6 +2344,183 @@ describe('debug sessions', () => {
     expect(service.get(canvas.id).contract.schematicPath).toBeUndefined()
   })
 
+  it('generates a real PCB and writes boardPath back as Draft', async () => {
+    const store = makeStore()
+    const root = mkdtempSync(join(tmpdir(), 'hermod-design-'))
+    const seen: { spec: Record<string, unknown>; outputPath: string; validate?: boolean }[] = []
+    const service = new HermodCanvasService(store, {
+      designRoot: root,
+      runGenerateSchematic: async (request) => ({
+        passed: true,
+        tool: 'thor_generate_schematic',
+        library_version: 'hermod-thor-generate-schematic@0.1.0',
+        evidence: [],
+        errors: [],
+        details: { schematicPath: request.outputPath, componentCount: 6, erc: { passed: true } },
+      }),
+      runGenerateBoard: async (request) => {
+        seen.push(request)
+        return {
+          passed: true,
+          tool: 'thor_generate_board',
+          library_version: 'hermod-thor-generate-board@0.1.0',
+          evidence: [{ kind: 'drc', detail: '0 error(s), 0 unconnected' }],
+          errors: [],
+          details: {
+            boardPath: request.outputPath,
+            componentCount: 6,
+            netCount: 5,
+            trackCount: 23,
+            viaCount: 18,
+            drc: { passed: true, errors: [], warnings: [] },
+          },
+        }
+      },
+    })
+    const canvas = service.open({
+      stage: 'proposal',
+      contract: {
+        requirement: {
+          name: 'Environmental Node',
+          useCase: 'Temperature monitoring over USB 5 V.',
+          power: 'USB 5 V',
+          interfaces: 'I2C',
+        },
+      },
+    })
+
+    const schematic = await service.generateDesign(canvas.id)
+    const outcome = await service.generateBoard(canvas.id)
+    expect(seen).toHaveLength(1)
+    expect(seen[0]?.validate).toBe(true)
+    expect(seen[0]?.outputPath).toBe(join(root, canvas.id, 'board.kicad_pcb'))
+    expect(outcome.boardPath).toBe(seen[0]?.outputPath)
+    expect(outcome.generation.passed).toBe(true)
+    expect(outcome.snapshot.state).toBe('Draft')
+    expect(outcome.snapshot.revision).toBe(schematic.snapshot.revision + 1)
+    expect(outcome.snapshot.contract.boardPath).toBe(outcome.boardPath)
+    expect(outcome.snapshot.contract.schematicPath).toBe(schematic.schematicPath)
+    expect(outcome.snapshot.contract.design).toMatchObject({
+      version: 'hermod-design-spec@0.1.0',
+      schematic: { path: schematic.schematicPath },
+      board: {
+        path: outcome.boardPath,
+        tool: 'thor_generate_board',
+        componentCount: 6,
+        netCount: 5,
+        trackCount: 23,
+        viaCount: 18,
+        drc: { passed: true },
+      },
+    })
+    rmSync(root, { recursive: true, force: true })
+  })
+
+  it('returns a structured failure when board generation fails', async () => {
+    const store = makeStore()
+    const service = new HermodCanvasService(store, {
+      runGenerateBoard: async () => ({
+        passed: false,
+        tool: 'thor_generate_board',
+        library_version: 'hermod-thor-generate-board@0.1.0',
+        evidence: [],
+        errors: [{ code: 'DRC_UNCONNECTED', message: 'unconnected pad U2.3' }],
+        details: {},
+      }),
+    })
+    const canvas = service.open({
+      stage: 'proposal',
+      contract: {
+        requirement: {
+          name: 'Failing Board',
+          useCase: 'Temperature monitoring over USB 5 V.',
+          power: 'USB 5 V',
+          interfaces: 'I2C',
+        },
+      },
+    })
+
+    await expect(service.generateBoard(canvas.id)).rejects.toMatchObject({
+      code: 'CANVAS_BOARD_GENERATION_FAILED',
+      message: expect.stringContaining('DRC_UNCONNECTED'),
+    })
+    expect(service.get(canvas.id).revision).toBe(canvas.revision)
+    expect(service.get(canvas.id).contract.boardPath).toBeUndefined()
+  })
+
+  it('dispatches design.generate with artifact=board', async () => {
+    const store = makeStore()
+    const root = mkdtempSync(join(tmpdir(), 'hermod-design-'))
+    const service = new HermodCanvasService(store, {
+      designRoot: root,
+      runGenerateBoard: async (request) => ({
+        passed: true,
+        tool: 'thor_generate_board',
+        library_version: 'hermod-thor-generate-board@0.1.0',
+        evidence: [],
+        errors: [],
+        details: { boardPath: request.outputPath, componentCount: 5, drc: { passed: true } },
+      }),
+    })
+    const canvas = service.open({
+      stage: 'proposal',
+      contract: {
+        requirement: {
+          name: 'Dispatch Board',
+          useCase: 'Temperature monitoring over USB 5 V.',
+          power: 'USB 5 V',
+        },
+      },
+    })
+
+    const dispatched = await dispatchCanvas(service, 'design.generate', {
+      canvasId: canvas.id,
+      artifact: 'board',
+    })
+    expect(dispatched.ok).toBe(true)
+    if (!dispatched.ok) return
+    expect(dispatched.value).toMatchObject({
+      boardPath: join(root, canvas.id, 'board.kicad_pcb'),
+      spec: { version: 'hermod-design-spec@0.1.0' },
+      generation: { passed: true },
+    })
+    rmSync(root, { recursive: true, force: true })
+  })
+
+  it('rejects an unknown design artifact before calling an executor', async () => {
+    const store = makeStore()
+    let called = 0
+    const service = new HermodCanvasService(store, {
+      runGenerateSchematic: async () => {
+        called += 1
+        return { passed: true }
+      },
+      runGenerateBoard: async () => {
+        called += 1
+        return { passed: true }
+      },
+    })
+    const canvas = service.open({
+      stage: 'proposal',
+      contract: {
+        requirement: {
+          name: 'Dispatch Board',
+          useCase: 'Temperature monitoring over USB 5 V.',
+          power: 'USB 5 V',
+        },
+      },
+    })
+
+    const dispatched = await dispatchCanvas(service, 'design.generate', {
+      canvasId: canvas.id,
+      artifact: 'firmware',
+    })
+    expect(dispatched.ok).toBe(false)
+    if (dispatched.ok) return
+    expect(dispatched.error.code).toBe('CANVAS_INVALID_INPUT')
+    expect(called).toBe(0)
+  })
+
   it('dispatches design.generate with the generated schematic path', async () => {
     const store = makeStore()
     const root = mkdtempSync(join(tmpdir(), 'hermod-design-'))

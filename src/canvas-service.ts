@@ -966,6 +966,14 @@ export interface CanvasDesignOutcome {
   schematicPath: string
 }
 
+/** Requirement -> design spec -> real KiCad PCB, validated by Thor DRC. */
+export interface CanvasBoardOutcome {
+  snapshot: CanvasSnapshot
+  spec: DesignSpec
+  generation: ReturnType<typeof normalizeExecutorResult>
+  boardPath: string
+}
+
 /** PlatformIO build configuration supplied by the contract or the caller. */
 export interface FirmwareBuildConfig {
   projectDir?: string
@@ -977,6 +985,15 @@ export interface FirmwareBuildConfig {
 
 /** Brokkr build runner; absent when the firmware executor is not mounted. */
 export type CanvasGenerateSchematicRunner = (
+  request: {
+    spec: Record<string, JsonValue>
+    outputPath: string
+    validate?: boolean
+  },
+  signal: AbortSignal,
+) => Promise<unknown>
+
+export type CanvasGenerateBoardRunner = (
   request: {
     spec: Record<string, JsonValue>
     outputPath: string
@@ -1031,6 +1048,12 @@ export interface CanvasService {
     input?: { outputPath?: string; expectedRevision?: number },
     signal?: AbortSignal,
   ): Promise<CanvasDesignOutcome>
+  /** Materialize a real KiCad PCB from the design spec and reopen Draft. */
+  generateBoard(
+    canvasId: string,
+    input?: { outputPath?: string; expectedRevision?: number },
+    signal?: AbortSignal,
+  ): Promise<CanvasBoardOutcome>
   /** Build a local-only diagnostic bundle; never mutates the canvas. */
   diagnostics(canvasId: string): CanvasDiagnosticsOutcome
   /** Read-only knowledge flywheel metrics; never mutates the canvas. */
@@ -1333,6 +1356,8 @@ export interface CanvasServiceOptions {
   runSchematic?: CanvasSchematicRunner
   /** Design generator; absent when Thor does not expose generateSchematic. */
   runGenerateSchematic?: CanvasGenerateSchematicRunner
+  /** PCB generator; absent when Thor does not expose generateBoard. */
+  runGenerateBoard?: CanvasGenerateBoardRunner
   /** Drawing runner; absent in contexts without Thor/Magni wiring. */
   runDrawing?: CanvasDrawingRunner
   /** Candidate runner; absent when Mimir is not mounted. */
@@ -1378,6 +1403,7 @@ export class HermodCanvasService implements CanvasService {
   readonly #runMesh: CanvasMeshRunner | undefined
   readonly #runSchematic: CanvasSchematicRunner | undefined
   readonly #runGenerateSchematic: CanvasGenerateSchematicRunner | undefined
+  readonly #runGenerateBoard: CanvasGenerateBoardRunner | undefined
   readonly #runDrawing: CanvasDrawingRunner | undefined
   readonly #runCandidates: CanvasCandidateRunner | undefined
   readonly #runQuotes: CanvasQuoteRunner | undefined
@@ -1402,6 +1428,7 @@ export class HermodCanvasService implements CanvasService {
     this.#runMesh = options.runMesh
     this.#runSchematic = options.runSchematic
     this.#runGenerateSchematic = options.runGenerateSchematic
+    this.#runGenerateBoard = options.runGenerateBoard
     this.#runDrawing = options.runDrawing
     this.#runCandidates = options.runCandidates
     this.#runQuotes = options.runQuotes
@@ -1756,15 +1783,17 @@ export class HermodCanvasService implements CanvasService {
       typeof generation.details.schematicPath === 'string'
         ? generation.details.schematicPath
         : outputPath
+    const generatedAt = new Date().toISOString()
     const snapshot = this.#store.setContract(
       canvasId,
       {
         schematicPath: generatedPath,
         design: {
           version: spec.version,
-          generatedAt: new Date().toISOString(),
+          generatedAt,
           schematic: {
             path: generatedPath,
+            generatedAt,
             tool: generation.tool,
             library_version: generation.library_version,
             componentCount:
@@ -1779,6 +1808,112 @@ export class HermodCanvasService implements CanvasService {
     )
     this.#emit('revised', `设计原理图已生成：${generatedPath}`, snapshot)
     return { snapshot, spec, generation, schematicPath: generatedPath }
+  }
+
+  async generateBoard(
+    canvasId: string,
+    input: { outputPath?: string; expectedRevision?: number } = {},
+    signal?: AbortSignal,
+  ): Promise<CanvasBoardOutcome> {
+    const canvas = this.#store.get(canvasId)
+    const spec = buildDesignSpec(canvas.contract)
+    const requiredGaps = spec.gaps.filter((gap) => gap.required)
+    if (requiredGaps.length > 0) {
+      throw new CanvasError(
+        'CANVAS_DESIGN_INCOMPLETE',
+        `Design specification is incomplete: ${requiredGaps
+          .map((gap) => gap.field)
+          .join(', ')}.`,
+      )
+    }
+    if (this.#runGenerateBoard === undefined) {
+      throw new CanvasError(
+        'CANVAS_DESIGN_UNAVAILABLE',
+        'hermodElectrical.generateBoard is not available (Thor missing or too old).',
+      )
+    }
+    const safeCanvasId = canvasId.replace(/[^A-Za-z0-9_-]+/g, '_')
+    const outputPath =
+      input.outputPath ?? join(this.#designRoot, safeCanvasId, 'board.kicad_pcb')
+
+    let raw: unknown
+    try {
+      raw = await this.#runGenerateBoard(
+        {
+          spec: spec as unknown as Record<string, JsonValue>,
+          outputPath,
+          validate: true,
+        },
+        signal ?? new AbortController().signal,
+      )
+    } catch (error) {
+      throw new CanvasError(
+        'CANVAS_BOARD_GENERATION_FAILED',
+        error instanceof Error ? error.message : String(error),
+      )
+    }
+
+    let generation: ReturnType<typeof normalizeExecutorResult>
+    try {
+      generation = normalizeExecutorResult(
+        { executor: 'thor', check: 'drc', required: true, level: 'Critical' },
+        raw,
+      )
+    } catch (error) {
+      throw new CanvasError(
+        'CANVAS_BOARD_GENERATION_FAILED',
+        error instanceof Error ? error.message : String(error),
+      )
+    }
+    if (!generation.passed) {
+      throw new CanvasError(
+        'CANVAS_BOARD_GENERATION_FAILED',
+        generation.errors.map((error) => `${error.code}: ${error.message}`).join('; ') ||
+          'Board generation failed.',
+      )
+    }
+
+    const generatedPath =
+      typeof generation.details.boardPath === 'string'
+        ? generation.details.boardPath
+        : outputPath
+    const generatedAt = new Date().toISOString()
+    const snapshot = this.#store.setContract(
+      canvasId,
+      {
+        boardPath: generatedPath,
+        design: {
+          version: spec.version,
+          generatedAt,
+          board: {
+            path: generatedPath,
+            generatedAt,
+            tool: generation.tool,
+            library_version: generation.library_version,
+            componentCount:
+              typeof generation.details.componentCount === 'number'
+                ? generation.details.componentCount
+                : null,
+            netCount:
+              typeof generation.details.netCount === 'number'
+                ? generation.details.netCount
+                : null,
+            trackCount:
+              typeof generation.details.trackCount === 'number'
+                ? generation.details.trackCount
+                : null,
+            viaCount:
+              typeof generation.details.viaCount === 'number'
+                ? generation.details.viaCount
+                : null,
+            drc: generation.details.drc ?? null,
+          },
+        },
+      },
+      input.expectedRevision,
+    )
+    this.#emit('revised', `设计 PCB 已生成：${generatedPath}`, snapshot)
+    return { snapshot, spec, generation, boardPath: generatedPath }
   }
 
   sync(): void {
@@ -4324,27 +4459,26 @@ export async function dispatchCanvas(
           value: service.designSpec(readString(input, 'canvasId')) as unknown as JsonValue,
         }
       case 'design.generate': {
-        const value = await service.generateDesign(
-          readString(input, 'canvasId'),
-          {
-            ...(typeof input.outputPath === 'string' ? { outputPath: input.outputPath } : {}),
-            ...(readOptionalNumber(input, 'expectedRevision') === undefined
-              ? {}
-              : { expectedRevision: readOptionalNumber(input, 'expectedRevision') }),
-          },
-        )
-        return { ok: true, value: value as unknown as JsonValue }
-      }
-      case 'design.generate': {
-        const value = await service.generateDesign(
-          readString(input, 'canvasId'),
-          {
-            ...(typeof input.outputPath === 'string' ? { outputPath: input.outputPath } : {}),
-            ...(readOptionalNumber(input, 'expectedRevision') === undefined
-              ? {}
-              : { expectedRevision: readOptionalNumber(input, 'expectedRevision') }),
-          },
-        )
+        const request = {
+          ...(typeof input.outputPath === 'string' ? { outputPath: input.outputPath } : {}),
+          ...(readOptionalNumber(input, 'expectedRevision') === undefined
+            ? {}
+            : { expectedRevision: readOptionalNumber(input, 'expectedRevision') }),
+        }
+        const artifact =
+          typeof input.artifact === 'string' && input.artifact.trim() !== ''
+            ? input.artifact
+            : 'schematic'
+        if (artifact !== 'schematic' && artifact !== 'board') {
+          throw new CanvasError(
+            'CANVAS_INVALID_INPUT',
+            'artifact must be "schematic" or "board".',
+          )
+        }
+        const value =
+          artifact === 'board'
+            ? await service.generateBoard(readString(input, 'canvasId'), request)
+            : await service.generateDesign(readString(input, 'canvasId'), request)
         return { ok: true, value: value as unknown as JsonValue }
       }
       case 'diagnostics':

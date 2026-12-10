@@ -402,9 +402,34 @@ function designSchematic(
     : undefined
   if (design === undefined || schematic === undefined) return undefined
   const erc = isRecord(schematic.erc) ? schematic.erc : undefined
+  const generatedAt =
+    typeof schematic.generatedAt === 'string'
+      ? schematic.generatedAt
+      : typeof design.generatedAt === 'string'
+        ? design.generatedAt
+        : undefined
   return {
-    ...(typeof design.generatedAt === 'string' ? { generatedAt: design.generatedAt } : {}),
+    ...(generatedAt === undefined ? {} : { generatedAt }),
     ercPassed: erc?.passed === true,
+  }
+}
+
+function designBoard(
+  contract: Record<string, unknown>,
+): { generatedAt?: string; drcPassed: boolean } | undefined {
+  const design = isRecord(contract.design) ? contract.design : undefined
+  const board = design !== undefined && isRecord(design.board) ? design.board : undefined
+  if (design === undefined || board === undefined) return undefined
+  const drc = isRecord(board.drc) ? board.drc : undefined
+  const generatedAt =
+    typeof board.generatedAt === 'string'
+      ? board.generatedAt
+      : typeof design.generatedAt === 'string'
+        ? design.generatedAt
+        : undefined
+  return {
+    ...(generatedAt === undefined ? {} : { generatedAt }),
+    drcPassed: drc?.passed === true,
   }
 }
 
@@ -455,7 +480,18 @@ function artifactStatus(
   const stage: DesignStage =
     kind === 'schematic' || kind === 'pcb' ? 'electrical' : 'mechanical'
   const report = latestReport(snapshot, stage)
-  const design = kind === 'schematic' ? designSchematic(snapshot.contract) : undefined
+  const design =
+    kind === 'schematic'
+      ? designSchematic(snapshot.contract)
+      : kind === 'pcb'
+        ? designBoard(snapshot.contract)
+        : undefined
+  const designPassed =
+    design === undefined
+      ? false
+      : 'ercPassed' in design
+        ? design.ercPassed
+        : design.drcPassed
   const failed = record?.passed === false || (report !== undefined && !report.passed)
   if (failed) {
     return {
@@ -467,7 +503,7 @@ function artifactStatus(
   const source = artifactSource(snapshot, kind)
   if (
     source !== undefined &&
-    (record?.passed === true || report?.passed === true || design?.ercPassed === true)
+    (record?.passed === true || report?.passed === true || designPassed)
   ) {
     const generatedAt = record?.at ?? design?.generatedAt
     return {

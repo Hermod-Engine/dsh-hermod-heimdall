@@ -76,6 +76,7 @@ DSH plugins are Cordis plugins (`apply(ctx, config)`); model-visible tools are r
 | `hermod_check_cross_domain` | Read-only cross-domain consistency check returning `passed` / `library_version` / `errors` / `evidence` / `checks`; does not write the canvas |
 | `hermod_generate_design_spec` | Compiles a requirement into a deterministic design specification (blocks, selection types, power tree, interfaces, mechanical envelope, firmware target, artifact plan and gaps); read-only |
 | `hermod_generate_design` | Materializes the design spec into a real KiCad schematic through Thor, runs ERC, writes `schematicPath` and reopens `Draft`; rejects required gaps before calling the executor |
+| `hermod_generate_board` | Materializes the same spec into a real two-layer KiCad PCB through Thor, runs DRC, writes `boardPath` and reopens `Draft`; unconnected or error-level DRC fails the tool |
 | `hermod_get_canvas` | Reads the canvas: state, contract, decision nodes, answers, risk hotspots |
 | `hermod_resolve_decision` | Records an engineer's choice: `optionId` / `freeText` / `fieldValue`, optionally written back into the contract |
 | `hermod_resolve_canvas` | Runs `accept` / `reject` on a `Proposed` canvas |
@@ -125,6 +126,10 @@ The `hermod_generate_design_spec` tool and the authenticated `design.spec` RPC e
 ## Schematic materialization (M25-B)
 
 `hermod_generate_design` and the authenticated `design.generate` RPC compile the current contract with `buildDesignSpec`, reject required gaps before touching an executor, then call Thor's `generateSchematic` with a deterministic output path (`$DSH_HOME/hermod-designs/<canvas>/schematic.kicad_sch`). Thor writes the KiCad file and validates it with real ERC; only a passing envelope writes `contract.schematicPath` and `contract.design{version,generatedAt,schematic{path,tool,library_version,componentCount,erc}}`, returns the canvas to `Draft` through CAS and emits the existing `revised` event. Failures (`CANVAS_DESIGN_INCOMPLETE`, `CANVAS_DESIGN_UNAVAILABLE`, `CANVAS_DESIGN_GENERATION_FAILED`) leave the revision and `schematicPath` untouched. The generated circuit is a deterministic scaffold, not a datasheet-accurate design; concrete selections, pin maps and PCB/STEP/firmware artifacts remain separate. Installed-state verification: a real DSH profile generated a 20,490 B schematic for an environmental requirement (9 blocks, 0 gaps), returned revision 1→2 in `Draft`, and real ERC reported 0 errors / 8 library warnings; `canvas.schematic` then loaded 7 components / 5 nets / 23 wires, and the canvas survived a DSH restart.
+
+## PCB materialization (M25-C)
+
+`hermod_generate_board` and the `design.generate` RPC with `artifact: "board"` reuse the same compiled specification. Thor writes `$DSH_HOME/hermod-designs/<canvas>/board.kicad_pcb` with scaffold placement and simplified two-layer routing, then validates it with real DRC. Only a passing envelope writes `contract.boardPath` and `contract.design.board{path,generatedAt,tool,library_version,componentCount,netCount,trackCount,viaCount,drc}`, returns the canvas to `Draft` through CAS and emits `revised`. Error-level violations or unconnected items fail with `CANVAS_BOARD_GENERATION_FAILED`; incomplete specifications and missing Thor remain `CANVAS_DESIGN_INCOMPLETE` / `CANVAS_DESIGN_UNAVAILABLE`, and none of them move the revision. Schematic and board metadata coexist under `contract.design`, each with its own timestamp. The workspace marks the PCB artifact `ready` from `design.board.drc.passed` and removes the repeated generation action. Installed-state verification: the same canvas generated a 13,456 B board with 7 components / 5 nets / 27 tracks / 22 vias; real DRC returned 0 errors / 0 unconnected / 7 footprint-library warnings, revision moved to 3 `Draft`, and the workspace showed both schematic and PCB as `ready`.
 
 ## Cross-domain consistency check (M19-A)
 
@@ -339,7 +344,7 @@ pnpm test
 pnpm build
 ```
 
-Test coverage: state machine, contract write-back, decision answering, accept/reject, duplicate-gate deduplication, downstream preview, Mimir recommendation write-back, event publishing, the real `defineTool` execution path, plus manufacturing package normalization/readiness checks/file loss, DFM normalization/failure blocking, handoff manifest checksums, simulated board house quote determinism/scenarios/invalid input, simulated ordering and receipt persistence, not-ready and adapter-failure branches, post-upgrade selection review keep/switch/defer/constraint failure and workspace attribution, batch reviews, batch undo, switch undo, history parsing, cross-canvas comparison and replay plan/apply/skip reasons/no-op/CAS (163 tests).
+Test coverage: state machine, contract write-back, decision answering, accept/reject, duplicate-gate deduplication, downstream preview, Mimir recommendation write-back, event publishing, the real `defineTool` execution path, plus manufacturing package normalization/readiness checks/file loss, DFM normalization/failure blocking, handoff manifest checksums, simulated board house quote determinism/scenarios/invalid input, simulated ordering and receipt persistence, not-ready and adapter-failure branches, post-upgrade selection review keep/switch/defer/constraint failure and workspace attribution, batch reviews, batch undo, switch undo, history parsing, cross-canvas comparison and replay plan/apply/skip reasons/no-op/CAS, design spec compilation, schematic/PCB generation, per-artifact timestamps and workspace readiness (215 tests).
 
 ## Mounting locally into DSH
 

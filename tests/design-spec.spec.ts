@@ -8,11 +8,12 @@ import {
   readDesignRequirement,
 } from '../src/design-spec.js'
 import {
+  createGenerateBoardTool,
   createGenerateDesignSpecTool,
   createGenerateDesignTool,
 } from '../src/tools.js'
 import type { HeimdallToolDeps } from '../src/tools.js'
-import type { CanvasDesignOutcome } from '../src/canvas-service.js'
+import type { CanvasBoardOutcome, CanvasDesignOutcome } from '../src/canvas-service.js'
 import type { Config } from '../src/config.js'
 
 const ENVIRONMENT_NODE: Record<string, JsonValue> = {
@@ -230,6 +231,65 @@ describe('requirement-to-design spec', () => {
 
   it('reports design generation as unavailable without a canvas service', async () => {
     const tool = createGenerateDesignTool(toolDeps(ENVIRONMENT_NODE))
+    await expect(
+      tool.execute({ canvasId: 'canvas-1' }, exec()),
+    ).rejects.toMatchObject({ code: 'CANVAS_DESIGN_UNAVAILABLE' })
+  })
+  it('executes board generation through the model tool', async () => {
+    const spec = buildDesignSpec(ENVIRONMENT_NODE)
+    const seen: { canvasId: string; outputPath?: string }[] = []
+    const deps: HeimdallToolDeps = {
+      ...toolDeps(ENVIRONMENT_NODE),
+      generateBoard: async (canvasId, input) => {
+        seen.push({
+          canvasId,
+          ...(input.outputPath === undefined ? {} : { outputPath: input.outputPath }),
+        })
+        return {
+          snapshot: { id: canvasId, revision: 9, state: 'Draft' },
+          spec,
+          generation: {
+            executor: 'thor',
+            check: 'drc',
+            tool: 'thor_generate_board',
+            passed: true,
+            library_version: 'hermod-thor-generate-board@0.1.0',
+            errors: [],
+            evidence: [{ kind: 'drc', detail: '0 error(s), 0 unconnected' }],
+            details: { boardPath: '/tmp/board.kicad_pcb', componentCount: 7 },
+          },
+          boardPath: '/tmp/board.kicad_pcb',
+        } as unknown as CanvasBoardOutcome
+      },
+    }
+    const tool = createGenerateBoardTool(deps)
+    const result = (await tool.execute(
+      { canvasId: 'canvas-1', outputPath: '/tmp/requested.kicad_pcb' },
+      exec(),
+    )) as {
+      passed: boolean
+      canvasId: string
+      revision: number
+      boardPath: string
+      specVersion: string
+      generation: { passed: boolean }
+    }
+
+    expect(seen).toEqual([
+      { canvasId: 'canvas-1', outputPath: '/tmp/requested.kicad_pcb' },
+    ])
+    expect(result).toMatchObject({
+      passed: true,
+      canvasId: 'canvas-1',
+      revision: 9,
+      boardPath: '/tmp/board.kicad_pcb',
+      specVersion: DESIGN_SPEC_VERSION,
+      generation: { passed: true },
+    })
+  })
+
+  it('reports board generation as unavailable without a canvas service', async () => {
+    const tool = createGenerateBoardTool(toolDeps(ENVIRONMENT_NODE))
     await expect(
       tool.execute({ canvasId: 'canvas-1' }, exec()),
     ).rejects.toMatchObject({ code: 'CANVAS_DESIGN_UNAVAILABLE' })

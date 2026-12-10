@@ -67,6 +67,7 @@ describe('heimdall plugin registration', () => {
     expect(registered.map((tool) => tool.name).sort()).toEqual([
       'hermod_advance_stage',
       'hermod_check_cross_domain',
+      'hermod_generate_board',
       'hermod_generate_design',
       'hermod_generate_design_spec',
       'hermod_get_canvas',

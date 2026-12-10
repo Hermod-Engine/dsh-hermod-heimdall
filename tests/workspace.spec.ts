@@ -153,6 +153,33 @@ describe('workspace projection', () => {
     ).toBeUndefined()
   })
 
+  it('marks a design-generated PCB ready from its DRC evidence', () => {
+    const { store, snapshot } = proposalCanvas()
+    store.setContract(snapshot.id, {
+      boardPath: '/designs/board.kicad_pcb',
+      design: {
+        version: 'hermod-design-spec@0.1.0',
+        generatedAt: '2026-12-10T02:00:00.000Z',
+        board: {
+          path: '/designs/board.kicad_pcb',
+          tool: 'thor_generate_board',
+          drc: { passed: true, errors: [], warnings: [] },
+        },
+      },
+    })
+    const projection = buildWorkspaceProjection(store.get(snapshot.id))
+    const pcb = projection.nodes.find((node) => node.artifactKind === 'pcb')
+    expect(pcb?.status).toBe('ready')
+    expect(pcb?.source).toEqual({
+      field: 'boardPath',
+      path: '/designs/board.kicad_pcb',
+    })
+    expect(pcb?.generatedAt).toBe('2026-12-10T02:00:00.000Z')
+    expect(
+      projection.nextActions.find((action) => action.targetId === pcb?.id),
+    ).toBeUndefined()
+  })
+
   it('projects the manufacturing package and its next action', () => {
     const { store, snapshot } = proposalCanvas()
     store.setContract(snapshot.id, { boardPath: '/boards/board.kicad_pcb' })

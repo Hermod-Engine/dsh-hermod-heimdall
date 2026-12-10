@@ -34,7 +34,7 @@ import {
   type DesignSpecGap,
 } from './design-spec.js'
 import type { CanvasStore } from './canvas.js'
-import type { CanvasDesignOutcome } from './canvas-service.js'
+import type { CanvasBoardOutcome, CanvasDesignOutcome } from './canvas-service.js'
 
 export interface HeimdallToolDeps {
   store: CanvasStore
@@ -61,6 +61,11 @@ export interface HeimdallToolDeps {
     canvasId: string,
     input: { outputPath?: string; expectedRevision?: number },
   ) => Promise<CanvasDesignOutcome>
+  /** Canvas-service PCB materialization; absent in pure unit tests. */
+  generateBoard?: (
+    canvasId: string,
+    input: { outputPath?: string; expectedRevision?: number },
+  ) => Promise<CanvasBoardOutcome>
 }
 
 /** @deprecated Use HeimdallToolDeps. */
@@ -656,6 +661,81 @@ export function createGenerateDesignTool(deps: HeimdallToolDeps): ToolDefinition
         revision: outcome.snapshot.revision,
         state: outcome.snapshot.state,
         schematicPath: outcome.schematicPath,
+        specVersion: outcome.spec.version,
+        generation: outcome.generation as unknown as Record<string, JsonValue>,
+      }
+    },
+  })
+}
+
+export function createGenerateBoardTool(deps: HeimdallToolDeps): ToolDefinition {
+  return defineTool({
+    name: 'hermod_generate_board',
+    description:
+      'Materialize the design specification into a deterministic two-layer KiCad PCB through Thor, run kicad-cli DRC, and write boardPath back to the canvas as Draft. Placement and routing are a scaffold for the beta circuit vocabulary; error-level DRC violations or unconnected items fail the tool, and missing KiCad or Thor returns structured evidence instead of a fabricated board.',
+    parameters: {
+      canvasId: {
+        type: 'string',
+        required: true,
+        description: 'Canvas whose contract supplies the requirement.',
+      },
+      outputPath: {
+        type: 'string',
+        description:
+          'Optional .kicad_pcb path; defaults to $DSH_HOME/hermod-designs/<canvas>/board.kicad_pcb.',
+      },
+      expectedRevision: {
+        type: 'integer',
+        description: 'Optional revision CAS for the contract write.',
+      },
+    },
+    output: {
+      schema: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          passed: { type: 'boolean', required: true },
+          canvasId: { type: 'string', required: true },
+          revision: { type: 'integer', required: true },
+          state: { type: 'string', required: true },
+          boardPath: { type: 'string', required: true },
+          specVersion: { type: 'string', required: true },
+          generation: { type: 'object', required: true, additionalProperties: true },
+        },
+      },
+      render: (_args, value) => {
+        const result = value as {
+          passed: boolean
+          boardPath: string
+          revision: number
+        }
+        return [
+          {
+            type: 'text',
+            text: `${result.passed ? 'PASS' : 'FAIL'} board generation: ${result.boardPath} (canvas rev ${result.revision}).`,
+          },
+        ]
+      },
+    },
+    async execute(args) {
+      if (deps.generateBoard === undefined) {
+        throw new CanvasError(
+          'CANVAS_DESIGN_UNAVAILABLE',
+          'Board generation is not wired; mount Thor and Heimdall\'s canvas service.',
+        )
+      }
+      const outcome = await deps.generateBoard(args.canvasId, {
+        ...(args.outputPath === undefined ? {} : { outputPath: args.outputPath }),
+        ...(args.expectedRevision === undefined
+          ? {}
+          : { expectedRevision: args.expectedRevision }),
+      })
+      return {
+        passed: outcome.generation.passed,
+        canvasId: outcome.snapshot.id,
+        revision: outcome.snapshot.revision,
+        state: outcome.snapshot.state,
+        boardPath: outcome.boardPath,
         specVersion: outcome.spec.version,
         generation: outcome.generation as unknown as Record<string, JsonValue>,
       }

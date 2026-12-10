@@ -162,6 +162,17 @@ export interface ElectricalServiceLike {
     },
     signal: AbortSignal,
   ): Promise<unknown>
+  /** Optional: materialize the design spec as a PCB and run DRC. */
+  generateBoard?(
+    request: {
+      spec: Record<string, unknown>
+      outputPath?: string
+      outputDir?: string
+      validate?: boolean
+      kicadCliPath?: string
+    },
+    signal: AbortSignal,
+  ): Promise<unknown>
   /** Optional: export a schematic SVG and parsed netlist for the canvas viewer. */
   exportSchematic?(
     request: { projectPath: string; outputDir?: string },
