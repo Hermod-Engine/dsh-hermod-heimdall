@@ -2372,6 +2372,11 @@ describe('debug sessions', () => {
             netCount: 5,
             trackCount: 23,
             viaCount: 18,
+            placement: 'grid',
+            columns: 3,
+            rows: 2,
+            fitsEnvelope: true,
+            envelope: { widthMm: 120, depthMm: 80, heightMm: 30 },
             drc: { passed: true, errors: [], warnings: [] },
           },
         }
@@ -2410,6 +2415,11 @@ describe('debug sessions', () => {
         netCount: 5,
         trackCount: 23,
         viaCount: 18,
+        placement: 'grid',
+        columns: 3,
+        rows: 2,
+        fitsEnvelope: true,
+        envelope: { widthMm: 120, depthMm: 80, heightMm: 30 },
         drc: { passed: true },
       },
     })
@@ -2443,6 +2453,44 @@ describe('debug sessions', () => {
     await expect(service.generateBoard(canvas.id)).rejects.toMatchObject({
       code: 'CANVAS_BOARD_GENERATION_FAILED',
       message: expect.stringContaining('DRC_UNCONNECTED'),
+    })
+    expect(service.get(canvas.id).revision).toBe(canvas.revision)
+    expect(service.get(canvas.id).contract.boardPath).toBeUndefined()
+  })
+
+  it('reports a too-small mechanical envelope without moving the revision', async () => {
+    const store = makeStore()
+    const service = new HermodCanvasService(store, {
+      runGenerateBoard: async () => ({
+        passed: false,
+        tool: 'thor_generate_board',
+        library_version: 'hermod-thor-generate-board@0.1.0',
+        errors: [
+          {
+            code: 'BOARD_ENVELOPE_TOO_SMALL',
+            message: 'design needs at least 43.52 x 90.16 mm inside a 30 x 20 mm envelope',
+          },
+        ],
+        evidence: [],
+        details: {},
+      }),
+    })
+    const canvas = service.open({
+      stage: 'proposal',
+      contract: {
+        requirement: {
+          name: 'Tiny Enclosure',
+          useCase: 'Temperature monitoring over USB 5 V.',
+          form: '30x20x10 mm enclosure',
+          power: 'USB 5 V',
+          interfaces: 'I2C',
+        },
+      },
+    })
+
+    await expect(service.generateBoard(canvas.id)).rejects.toMatchObject({
+      code: 'CANVAS_BOARD_ENVELOPE_TOO_SMALL',
+      message: expect.stringContaining('30 x 20 mm'),
     })
     expect(service.get(canvas.id).revision).toBe(canvas.revision)
     expect(service.get(canvas.id).contract.boardPath).toBeUndefined()

@@ -1890,6 +1890,12 @@ export class HermodCanvasService implements CanvasService {
       )
     }
     if (!generation.passed) {
+      const envelopeError = generation.errors.find(
+        (error) => error.code === 'BOARD_ENVELOPE_TOO_SMALL',
+      )
+      if (envelopeError !== undefined) {
+        throw new CanvasError('CANVAS_BOARD_ENVELOPE_TOO_SMALL', envelopeError.message)
+      }
       throw new CanvasError(
         'CANVAS_BOARD_GENERATION_FAILED',
         generation.errors.map((error) => `${error.code}: ${error.message}`).join('; ') ||
@@ -1930,6 +1936,23 @@ export class HermodCanvasService implements CanvasService {
               typeof generation.details.viaCount === 'number'
                 ? generation.details.viaCount
                 : null,
+            placement:
+              typeof generation.details.placement === 'string'
+                ? generation.details.placement
+                : null,
+            columns:
+              typeof generation.details.columns === 'number'
+                ? generation.details.columns
+                : null,
+            rows:
+              typeof generation.details.rows === 'number'
+                ? generation.details.rows
+                : null,
+            fitsEnvelope:
+              typeof generation.details.fitsEnvelope === 'boolean'
+                ? generation.details.fitsEnvelope
+                : null,
+            envelope: generation.details.envelope ?? null,
             drc: generation.details.drc ?? null,
           },
         },

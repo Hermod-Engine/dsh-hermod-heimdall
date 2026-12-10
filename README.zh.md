@@ -134,7 +134,11 @@ interface CanvasSnapshot {
 
 ## STEP 物化（M25-D）
 
-`hermod_generate_step` 与带 `artifact: "step"` 的 `design.generate` 复用 `contract.boardPath`：Thor 运行 `kicad-cli pcb export step`，只有通过的信封才写入 `contract.stepPath` 与 `contract.design.step{path,generatedAt,tool,library_version,bytes}`，经 CAS 打回 `Draft` 并发出 `revised`。Thor 现在返回绝对 `resolvedOutputPath` 与文件大小，路径不再依赖 DSH 工作目录。缺少板文件返回 `CANVAS_DESIGN_INCOMPLETE`，Thor 缺失返回 `CANVAS_DESIGN_UNAVAILABLE`，导出失败返回 `CANVAS_STEP_GENERATION_FAILED`，均不改变 revision。现有机械门禁通过 Magni `magni_geometry_check` 消费 `stepPath`，workspace 依据 `design.step` 把 STEP 产物标为 `ready`。安装态验证：42,634 B STEP 的 BRep 包围盒为 230.54 × 72.16 × 1.52 mm，在容纳它的测试外壳中通过 CadQuery 2.8.0 容纳检查；按需求 120 × 80 × 30 mm 包络检查时，脚手架板报告 `OUT_OF_ENCLOSURE`，这是下一步布局任务。
+`hermod_generate_step` 与带 `artifact: "step"` 的 `design.generate` 复用 `contract.boardPath`：Thor 运行 `kicad-cli pcb export step`，只有通过的信封才写入 `contract.stepPath` 与 `contract.design.step{path,generatedAt,tool,library_version,bytes}`，经 CAS 打回 `Draft` 并发出 `revised`。Thor 现在返回绝对 `resolvedOutputPath` 与文件大小，路径不再依赖 DSH 工作目录。缺少板文件返回 `CANVAS_DESIGN_INCOMPLETE`，Thor 缺失返回 `CANVAS_DESIGN_UNAVAILABLE`，导出失败返回 `CANVAS_STEP_GENERATION_FAILED`，均不改变 revision。现有机械门禁通过 Magni `magni_geometry_check` 消费 `stepPath`，workspace 依据 `design.step` 把 STEP 产物标为 `ready`。安装态验证：42,634 B STEP 的 BRep 包围盒为 230.54 × 72.16 × 1.52 mm，在容纳它的测试外壳中通过 CadQuery 2.8.0 容纳检查；按需求 120 × 80 × 30 mm 包络检查时，脚手架板报告 `OUT_OF_ENCLOSURE`，这推动了 M25-E。
+
+## 包络感知板卡物化（M25-E）
+
+`generateBoard` 把编译后的 `mechanical.envelope` 传给 Thor；Thor 在存在包络时选择确定性网格，无包络时保持原单行布局。`contract.design.board` 在原有计数与 DRC 证据之外记录 `placement`、`columns`、`rows`、`fitsEnvelope` 与解析后的 `envelope`。无网格可容纳时，Heimdall 把执行器的 `BOARD_ENVELOPE_TOO_SMALL` 映射为 `CANVAS_BOARD_ENVELOPE_TOO_SMALL`，不改变 revision 与 `boardPath`。安装态验证：120 × 80 × 30 mm 需求生成 4 × 2 网格、板框 70.32 × 58.16 mm，DRC 0 error / 0 未连接，STEP 包围盒 70.32 × 58.16 × 1.52 mm；机械门禁按需求包络以 CadQuery 2.8.0 通过，画布推进到 `Proposed`。
 
 ## 跨域一致性检查（M19-A）
 
@@ -349,7 +353,7 @@ pnpm test
 pnpm build
 ```
 
-测试覆盖：状态机、契约写回、决策解答、接受/拒绝、重复门禁去重、下游预览、Mimir 推荐写回、事件发布、真实 `defineTool` 执行链路，以及制造包归一化/就绪检查/文件丢失、DFM 归一化/失败阻断、交付清单校验和、模拟板厂报价确定性/场景/非法输入、模拟下单与回执持久化、未就绪与适配器失败分支、升级后选型复核的保留/切换/暂缓/约束失败与 workspace 归属、批量复核、批量撤销、撤销切换、历史解析、跨画布对比与回放计划/应用/跳过原因/无操作/CAS、设计规格编译、原理图/PCB/STEP 生成、逐产物时间戳与 workspace 就绪度（222 个测试）。
+测试覆盖：状态机、契约写回、决策解答、接受/拒绝、重复门禁去重、下游预览、Mimir 推荐写回、事件发布、真实 `defineTool` 执行链路，以及制造包归一化/就绪检查/文件丢失、DFM 归一化/失败阻断、交付清单校验和、模拟板厂报价确定性/场景/非法输入、模拟下单与回执持久化、未就绪与适配器失败分支、升级后选型复核的保留/切换/暂缓/约束失败与 workspace 归属、批量复核、批量撤销、撤销切换、历史解析、跨画布对比与回放计划/应用/跳过原因/无操作/CAS、设计规格编译、原理图/PCB/STEP 生成、包络感知布局、过小包络映射、逐产物时间戳与 workspace 就绪度（223 个测试）。
 
 ## 本地挂载到 DSH
 
