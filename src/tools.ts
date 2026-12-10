@@ -1,5 +1,5 @@
 import { defineTool, type ToolDefinition } from '@deepseek-ai/dsh-tools'
-import { CanvasError, sortHotspots } from './canvas.js'
+import { CanvasError, isJsonObject, sortHotspots } from './canvas.js'
 import type {
   AppliedRecommendation,
   CanvasSnapshot,
@@ -27,6 +27,12 @@ import {
 import { CANVAS_STATES, EXECUTORS, IMPACT_LEVELS } from './canvas.js'
 import { CANVAS_MUTATION_OUTPUT_SCHEMA } from './schemas.js'
 import { DESIGN_STAGES } from './stages.js'
+import {
+  DESIGN_SPEC_VERSION,
+  buildDesignSpec,
+  type DesignSpec,
+  type DesignSpecGap,
+} from './design-spec.js'
 import type { CanvasStore } from './canvas.js'
 
 export interface HeimdallToolDeps {
@@ -486,6 +492,92 @@ export function createCrossDomainTool(deps: HeimdallToolDeps): ToolDefinition {
       }
       const canvas = deps.store.get(args.canvasId)
       return checkCrossDomain(canvas.tree, canvas.contract)
+    },
+  })
+}
+
+export function createGenerateDesignSpecTool(deps: HeimdallToolDeps): ToolDefinition {
+  return defineTool({
+    name: 'hermod_generate_design_spec',
+    description:
+      'Compile a structured requirement into a deterministic design specification: functional blocks, selection types, power rails, interfaces, mechanical envelope, firmware target, artifact plan and explicit gaps. This is a read-only plan; it does not fabricate KiCad, STEP or firmware files. Pass canvasId to use the canvas contract, requirement to compile a standalone requirement, or both to override fields.',
+    parameters: {
+      canvasId: {
+        type: 'string',
+        description: 'Canvas whose stored contract supplies the requirement.',
+      },
+      requirement: {
+        type: 'object',
+        additionalProperties: true,
+        description:
+          'Standalone requirement fields (name/title/useCase/form/power/interfaces/environment/cost/constraints); overrides the canvas requirement when both are supplied.',
+      },
+    },
+    output: {
+      schema: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          passed: { type: 'boolean', required: true },
+          complete: { type: 'boolean', required: true },
+          version: { type: 'string', required: true },
+          spec: { type: 'object', required: true, additionalProperties: true },
+          gaps: {
+            type: 'array',
+            required: true,
+            items: {
+              type: 'object',
+              additionalProperties: false,
+              properties: {
+                field: { type: 'string', required: true },
+                question: { type: 'string', required: true },
+                reason: { type: 'string', required: true },
+                required: { type: 'boolean', required: true },
+              },
+            },
+          },
+        },
+      },
+      render: (_args, value) => {
+        const result = value as {
+          passed: boolean
+          complete: boolean
+          version: string
+          gaps: DesignSpecGap[]
+        }
+        const required = result.gaps.filter((gap) => gap.required).length
+        return [
+          {
+            type: 'text',
+            text: `${result.passed ? 'PASS' : 'INCOMPLETE'} design spec ${result.version}: ${result.complete ? 'ready for artifact generation' : `${required} required gap(s)`}.`,
+          },
+        ]
+      },
+    },
+    async execute(args) {
+      const canvas =
+        args.canvasId === undefined ? undefined : deps.store.get(args.canvasId)
+      if (canvas === undefined && !isJsonObject(args.requirement)) {
+        throw new CanvasError(
+          'DESIGN_REQUIREMENT_MISSING',
+          'Provide canvasId or a requirement object to generate a design spec.',
+        )
+      }
+      const contract: Record<string, JsonValue> = {
+        ...(canvas?.contract ?? {}),
+      }
+      if (isJsonObject(args.requirement)) {
+        const stored = isJsonObject(contract.requirement) ? contract.requirement : {}
+        contract.requirement = { ...stored, ...args.requirement }
+      }
+      const spec: DesignSpec = buildDesignSpec(contract)
+      return {
+        passed: spec.complete,
+        complete: spec.complete,
+        version: DESIGN_SPEC_VERSION,
+        spec: spec as unknown as Record<string, JsonValue>,
+        gaps: spec.gaps as unknown as DesignSpecGap[],
+      }
     },
   })
 }

@@ -41,6 +41,7 @@ import {
 import {
   createAdvanceStageTool,
   createCrossDomainTool,
+  createGenerateDesignSpecTool,
   createGetCanvasTool,
   createResolveCanvasTool,
   createResolveDecisionTool,
@@ -297,11 +298,32 @@ export type {
 export {
   createAdvanceStageTool,
   createCrossDomainTool,
+  createGenerateDesignSpecTool,
   createGetCanvasTool,
   createResolveCanvasTool,
   createResolveDecisionTool,
   createReviseProposalTool,
 } from './tools.js'
+export {
+  DESIGN_SPEC_VERSION,
+  buildDesignSpec,
+  readDesignRequirement,
+} from './design-spec.js'
+export type {
+  DesignInterfaceKind,
+  DesignRequirement,
+  DesignSpec,
+  DesignSpecArtifactKind,
+  DesignSpecArtifactPlan,
+  DesignSpecBlock,
+  DesignSpecEnvelope,
+  DesignSpecFirmware,
+  DesignSpecFirmwareLanguage,
+  DesignSpecGap,
+  DesignSpecInterface,
+  DesignSpecMechanical,
+  DesignSpecRail,
+} from './design-spec.js'
 export type { AdvanceStageToolDeps, HeimdallToolDeps } from './tools.js'
 export {
   MANUFACTURING_LIBRARY_VERSION,
@@ -841,13 +863,14 @@ export function apply(ctx: Context, config: Config): void {
 
   ctx.tools.register(createAdvanceStageTool(deps))
   ctx.tools.register(createCrossDomainTool(deps))
+  ctx.tools.register(createGenerateDesignSpecTool(deps))
   ctx.tools.register(createGetCanvasTool(deps))
   ctx.tools.register(createResolveDecisionTool(deps))
   ctx.tools.register(createResolveCanvasTool(deps))
   ctx.tools.register(createReviseProposalTool(deps))
 
   ctx.logger(name).info(
-    'registered 6 Hermod gate tools (autoPropose=%s, recommendations=%s, stages=%s)',
+    'registered 7 Hermod gate tools (autoPropose=%s, recommendations=%s, stages=%s)',
     config.autoPropose,
     config.recommendations,
     Object.keys(config.stageRequirements).join(','),

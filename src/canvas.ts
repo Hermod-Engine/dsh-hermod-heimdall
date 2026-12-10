@@ -324,6 +324,7 @@ export type CanvasErrorCode =
   | 'CANVAS_BOARD_HOUSE_UNAVAILABLE'
   | 'CANVAS_DEBUG_NOT_FOUND'
   | 'CANVAS_INVALID_INPUT'
+  | 'DESIGN_REQUIREMENT_MISSING'
   | 'CANVAS_STORE_INVALID'
 
 export class CanvasError extends Error {

@@ -14,10 +14,10 @@ Hermod's orchestration and gate plugin: it maintains the design-stage state mach
 
 *Draft → Proposed → Accepted / Rejected, deterministic gate evidence, and revision-safe JSON/SQLite persistence.*
 
-## Current status (Milestone 20-C: batch undo and cross-canvas review comparison)
+## Current status (Milestone 25-A: requirement-to-design specification)
 
 - DSH/Cordis plugin skeleton: `name = 'hermod-heimdall'`, `inject = ['tools']`
-- 6 tools: `hermod_advance_stage`, `hermod_check_cross_domain`, `hermod_get_canvas`, `hermod_resolve_decision`, `hermod_resolve_canvas`, `hermod_revise_proposal`
+- 7 tools: `hermod_advance_stage`, `hermod_check_cross_domain`, `hermod_generate_design_spec`, `hermod_get_canvas`, `hermod_resolve_decision`, `hermod_resolve_canvas`, `hermod_revise_proposal`
 - Cross-domain consistency gate (M19-A): once contract fields are complete, the `cross_domain` stage performs deterministic checks on the design tree's explicit `provides` / `interface` / `depends` connections — port direction, port type, power-rail voltage (source `voltageOut` vs. target `voltageMin`/`voltageMax`, 0.05 V tolerance), data protocol (specific ports and selection `interfaces` must both support it) — and compares the contract `powerBudget` peak current against the largest `currentMax` of bound power selections. Conflicts generate CCS decision nodes (`interfaces.<edgeId>`) and `Critical` hotspots and block stage advancement; when a selection snapshot is missing or ports are absent it only records "not checked" and never guesses. The check does not parse natural language and does not access the network.
 - Firmware pin consistency (M19-A2): `hermod.firmware.json` adds optional `mcuRef` and `pins[]{pin,net,function?}`; when `pins[]` is declared, `firmware.check` reads the contract `schematicPath`, calls Thor's schematic-exported `pins[]`, filters MCU pins by `mcuRef` and compares nets one by one. Error codes `FIRMWARE_MCU_MISSING`/`FIRMWARE_PIN_DUPLICATE`/`FIRMWARE_PIN_MISSING`/`FIRMWARE_PIN_NET_MISMATCH`/`FIRMWARE_SCHEMATIC_MISSING`/`FIRMWARE_SCHEMATIC_UNAVAILABLE`; results carry `pinCheck{mcuRef,declared,matched,mismatched,missing,unused}`. Deterministic comparison only; no build is executed.
 - Simulated supplier quotes (M19-B1): `quotes.refresh` calls Mimir's supplier adapter (currently a deterministic simulator) for bound primary selections, writes quotes into `DesignSelection.offers`, and the existing BOM rules recompute stock/MOQ/lead-time risk. Supports the `normal`/`shortage`/`price-spike`/`long-lead`/`no-offer` scenarios; a missing adapter returns `CANVAS_QUOTES_UNAVAILABLE`, and invalid payloads or call failures also return structured errors without writing a revision. The live LCSC API adapter will replace it once credentials are configured; the protocol stays the same.
@@ -74,6 +74,7 @@ DSH plugins are Cordis plugins (`apply(ctx, config)`); model-visible tools are r
 |---|---|
 | `hermod_advance_stage` | Validates the stage contract; missing fields return `clarification_required` + decision nodes; `cross_domain` also runs the cross-domain consistency check; advances the canvas on pass |
 | `hermod_check_cross_domain` | Read-only cross-domain consistency check returning `passed` / `library_version` / `errors` / `evidence` / `checks`; does not write the canvas |
+| `hermod_generate_design_spec` | Compiles a requirement into a deterministic design specification (blocks, selection types, power tree, interfaces, mechanical envelope, firmware target, artifact plan and gaps); read-only |
 | `hermod_get_canvas` | Reads the canvas: state, contract, decision nodes, answers, risk hotspots |
 | `hermod_resolve_decision` | Records an engineer's choice: `optionId` / `freeText` / `fieldValue`, optionally written back into the contract |
 | `hermod_resolve_canvas` | Runs `accept` / `reject` on a `Proposed` canvas |
@@ -113,6 +114,12 @@ interface CanvasSnapshot {
 `HermodCanvasService.proposeTree(canvasId, proposal?, expectedRevision?)` reads requirements from the contract `requirement` (can be overridden by an explicit `proposal`) and calls `createDesignTree` to generate a deterministic template: below the root function card it branches into 「供电与能源 / 主控与感知 / 人机交互 / 结构与装配 / 固件与逻辑」 (power & energy / MCU & sensing / human-machine interaction / structure & assembly / firmware & logic), and builds 5V/3.3V power, I2C/UART, mechanical assembly and test dependency edges. The result is written into `tree` via `CanvasStore.attachTree`, `revision + 1`, `Accepted` / `Rejected` automatically return to `Draft`, and a `revised` canvas event is emitted for Kvasir traces. The same requirements generate the same skeleton, so later edits produce reviewable diffs.
 
 Design tree editing is pure functions + atomic write-back: `moveCard` changes parent/order and re-orders sibling `order`, rejecting root moves, self-references and moves into descendants; `connectCards` validates the edge type (provides→power / interface→data / mechanical→mechanical), port existence and direction (the source must not be `in`, the target must not be `out`), and rejects duplicate connections; `disconnectEdge` removes the specified connection; `setCardStatus` only allows explicit state transitions (Proposed → Accepted/Rejected, Accepted/Rejected → Proposed). `cardReadiness` returns `{ready,blockers}`: the parent card and the source cards of all incoming edges must be Accepted/Verified/Frozen, otherwise a readable blocking reason is given.
+
+## Requirement-to-design specification (M25-A)
+
+`buildDesignSpec(contract)` is a pure, deterministic compiler that turns the contract requirement into a design specification: functional blocks with selection types, input/regulated power rails and consumers, typed interfaces, a mechanical envelope and material, a firmware target/language, an artifact plan (`schematic` / `board` / `step` / `firmware` / `bom`, all `planned`) and explicit gaps. It does not select a concrete component, invent a pin map, or claim that an artifact exists.
+
+The `hermod_generate_design_spec` tool and the authenticated `design.spec` RPC expose the same result read-only. `canvasId` reads the stored contract; `requirement` compiles a standalone requirement; when both are supplied the requirement fields override. Unsupported features (camera, motor, LoRa, cellular, Ethernet, industrial buses, audio) become `required` gaps instead of guesses, and defaults such as input voltage or MCU family are recorded in `assumptions`. The compiler writes no canvas revision and emits no events. Artifact materialization is the next milestone.
 
 ## Cross-domain consistency check (M19-A)
 
@@ -353,7 +360,8 @@ npx @deepseek-ai/dsh@0.2.2-rc.5 --patch /tmp/hermod.cordis.yml --profile web --n
 - `src/schemas.ts` — shared output schemas
 - `src/cross-domain.ts` — cross-domain consistency pure functions, error codes and CCS options
 - `src/selection-review.ts` — deterministic fields, options and evidence for post-upgrade selection review
-- `src/tools.ts` — the 6 tools and model-visible rendering
+- `src/design-spec.ts` — requirement-to-design specification compiler
+- `src/tools.ts` — the 7 tools and model-visible rendering
 - `src/events.ts` — `hermod/canvas-event` contract
 - `src/config.ts` — Schemastery configuration
 - `tests/` — state machine, gates, CCS integration, real `defineTool` execution path

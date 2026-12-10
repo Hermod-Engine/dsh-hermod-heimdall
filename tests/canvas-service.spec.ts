@@ -2208,4 +2208,31 @@ describe('debug sessions', () => {
       error: { code: 'CANVAS_KNOWLEDGE_UNAVAILABLE' },
     })
   })
+
+  it('exposes the deterministic design spec read-only through the dispatcher', async () => {
+    const store = makeStore()
+    const service = new HermodCanvasService(store)
+    const canvas = service.open({
+      stage: 'proposal',
+      contract: {
+        requirement: {
+          name: 'Dispatcher Node',
+          useCase: 'Temperature monitoring over USB 5 V.',
+          power: 'USB 5 V',
+        },
+      },
+    })
+
+    const dispatched = await dispatchCanvas(service, 'design.spec', {
+      canvasId: canvas.id,
+    })
+    expect(dispatched.ok).toBe(true)
+    if (!dispatched.ok) return
+    expect(dispatched.value).toMatchObject({
+      version: 'hermod-design-spec@0.1.0',
+      requirement: { name: 'Dispatcher Node' },
+      power: { source: 'usb', inputVoltageV: 5 },
+    })
+    expect(service.get(canvas.id).revision).toBe(canvas.revision)
+  })
 })

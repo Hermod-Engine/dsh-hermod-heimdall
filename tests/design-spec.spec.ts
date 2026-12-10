@@ -1,0 +1,176 @@
+import { describe, expect, it } from 'vitest'
+import type { ToolRunContext } from '@deepseek-ai/dsh-tools'
+import type { CanvasStore, JsonValue } from '../src/canvas.js'
+import { CanvasError } from '../src/canvas.js'
+import {
+  DESIGN_SPEC_VERSION,
+  buildDesignSpec,
+  readDesignRequirement,
+} from '../src/design-spec.js'
+import { createGenerateDesignSpecTool } from '../src/tools.js'
+import type { HeimdallToolDeps } from '../src/tools.js'
+import type { Config } from '../src/config.js'
+
+const ENVIRONMENT_NODE: Record<string, JsonValue> = {
+  requirement: {
+    name: 'Environment Node',
+    useCase: 'Indoor temperature and humidity monitoring over USB 5 V.',
+    form: '120x80x30 mm ABS enclosure',
+    power: 'USB 5 V, 0.5 A',
+    interfaces: 'I2C sensor and USB service port.',
+    constraints: { firmware: 'ESP-IDF 5.x' },
+  },
+}
+
+function exec(): ToolRunContext {
+  return { signal: new AbortController().signal } as unknown as ToolRunContext
+}
+
+function toolDeps(contract?: Record<string, JsonValue>): HeimdallToolDeps {
+  return {
+    store: {
+      get(canvasId: string) {
+        return { id: canvasId, contract: contract ?? {} }
+      },
+    } as unknown as CanvasStore,
+    config: {} as Config,
+  }
+}
+
+describe('requirement-to-design spec', () => {
+  it('compiles an environmental node into blocks, rails, interfaces and plans', () => {
+    const spec = buildDesignSpec(ENVIRONMENT_NODE)
+    expect(spec.version).toBe(DESIGN_SPEC_VERSION)
+    expect(spec.complete).toBe(true)
+    expect(spec.requirement.name).toBe('Environment Node')
+
+    const ids = spec.blocks.map((block) => block.id)
+    expect(ids).toEqual([
+      'power-input',
+      'power-regulation',
+      'mcu',
+      'sensor-temperature',
+      'sensor-humidity',
+      'usb',
+      'enclosure',
+      'mounting',
+      'firmware',
+    ])
+    expect(spec.blocks.find((block) => block.id === 'mcu')?.selectionType).toBe('compute.mcu')
+    expect(
+      spec.blocks.find((block) => block.id === 'sensor-temperature')?.selectionType,
+    ).toBe('sense.temperature.i2c')
+
+    expect(spec.power).toMatchObject({
+      inputVoltageV: 5,
+      source: 'usb',
+    })
+    expect(spec.power.rails.map((rail) => rail.id)).toEqual(['vin', 'v3v3'])
+    expect(spec.interfaces.map((entry) => entry.id)).toEqual([
+      'usb',
+      'i2c',
+      'mechanical',
+    ])
+
+    expect(spec.mechanical.envelope).toEqual({
+      min: [-60, -40, -15],
+      max: [60, 40, 15],
+    })
+    expect(spec.mechanical.material).toBe('ABS')
+    expect(spec.firmware).toMatchObject({
+      target: 'esp32s3',
+      language: 'c',
+      entry: 'src/main.c',
+      mcuBlockId: 'mcu',
+    })
+    expect(spec.artifacts.map((artifact) => artifact.id)).toEqual([
+      'schematic',
+      'board',
+      'step',
+      'firmware',
+      'bom',
+    ])
+    expect(spec.artifacts.every((artifact) => artifact.status === 'planned')).toBe(true)
+  })
+
+  it('is deterministic for the same requirement', () => {
+    expect(buildDesignSpec(ENVIRONMENT_NODE)).toEqual(buildDesignSpec(ENVIRONMENT_NODE))
+  })
+
+  it('surfaces battery, display and unsupported camera as explicit gaps', () => {
+    const spec = buildDesignSpec({
+      requirement: {
+        name: 'Camera Node',
+        useCase: 'Battery-powered camera with an OLED display.',
+        power: '3.7 V battery',
+        interfaces: 'Display and camera.',
+      },
+    })
+    const ids = spec.blocks.map((block) => block.id)
+    expect(ids).toContain('power-protection')
+    expect(ids).toContain('display')
+    expect(spec.power.source).toBe('battery')
+    expect(spec.power.inputVoltageV).toBe(3.7)
+    expect(spec.gaps).toContainEqual(
+      expect.objectContaining({ field: 'interfaces.camera', required: true }),
+    )
+    expect(spec.complete).toBe(false)
+  })
+
+  it('reports a missing name and falls back to the contract root', () => {
+    const requirement = readDesignRequirement({
+      title: 'Root-level title',
+      power: '12 V DC',
+    })
+    expect(requirement.name).toBe('Root-level title')
+    expect(requirement.power).toBe('12 V DC')
+
+    const spec = buildDesignSpec({ requirement: { power: '5 V USB' } })
+    expect(spec.requirement.name).toBe('Untitled design')
+    expect(spec.gaps).toContainEqual(
+      expect.objectContaining({ field: 'requirement.name', required: true }),
+    )
+    expect(spec.complete).toBe(false)
+  })
+
+  it('executes through the model tool with a standalone requirement', async () => {
+    const tool = createGenerateDesignSpecTool(toolDeps())
+    const result = (await tool.execute(
+      {
+        requirement: {
+          name: 'Tool Node',
+          useCase: 'Temperature monitoring over USB 5 V.',
+          power: 'USB 5 V',
+        },
+      },
+      exec(),
+    )) as {
+      passed: boolean
+      complete: boolean
+      version: string
+      spec: { blocks: { id: string }[] }
+      gaps: unknown[]
+    }
+
+    expect(result.passed).toBe(true)
+    expect(result.complete).toBe(true)
+    expect(result.version).toBe(DESIGN_SPEC_VERSION)
+    expect(result.spec.blocks.map((block) => block.id)).toContain('sensor-temperature')
+    expect(result.gaps).toEqual([])
+  })
+
+  it('uses a canvas contract when canvasId is supplied', async () => {
+    const tool = createGenerateDesignSpecTool(toolDeps(ENVIRONMENT_NODE))
+    const result = (await tool.execute({ canvasId: 'canvas-1' }, exec())) as {
+      passed: boolean
+      spec: { requirement: { name: string } }
+    }
+    expect(result.passed).toBe(true)
+    expect(result.spec.requirement.name).toBe('Environment Node')
+  })
+
+  it('rejects a call with neither canvasId nor requirement', async () => {
+    const tool = createGenerateDesignSpecTool(toolDeps())
+    await expect(tool.execute({}, exec())).rejects.toBeInstanceOf(CanvasError)
+  })
+})

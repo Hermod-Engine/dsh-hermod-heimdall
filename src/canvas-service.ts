@@ -31,6 +31,7 @@ import {
   buildWorkspaceProjection,
   type WorkspaceProjection,
 } from './workspace.js'
+import { buildDesignSpec, type DesignSpec } from './design-spec.js'
 import {
   buildDiagnostics,
   type DiagnosticsOutcome,
@@ -1004,6 +1005,8 @@ export interface CanvasService {
   get(canvasId: string): CanvasSnapshot
   /** Read-only engineering workspace projection for the graph UI. */
   workspace(canvasId: string): WorkspaceProjection
+  /** Deterministic requirement-to-design specification; never mutates the canvas. */
+  designSpec(canvasId: string): DesignSpec
   /** Build a local-only diagnostic bundle; never mutates the canvas. */
   diagnostics(canvasId: string): CanvasDiagnosticsOutcome
   /** Read-only knowledge flywheel metrics; never mutates the canvas. */
@@ -1647,6 +1650,10 @@ export class HermodCanvasService implements CanvasService {
         : { stageRequirements: this.#stageRequirements }),
       ...(this.#stageEvidence === undefined ? {} : { stageEvidence: this.#stageEvidence }),
     })
+  }
+
+  designSpec(canvasId: string): DesignSpec {
+    return buildDesignSpec(this.#store.get(canvasId).contract)
   }
 
   sync(): void {
@@ -4185,6 +4192,11 @@ export async function dispatchCanvas(
         return {
           ok: true,
           value: service.workspace(readString(input, 'canvasId')) as unknown as JsonValue,
+        }
+      case 'design.spec':
+        return {
+          ok: true,
+          value: service.designSpec(readString(input, 'canvasId')) as unknown as JsonValue,
         }
       case 'diagnostics':
         return {

@@ -14,10 +14,10 @@ Plugin d'orchestration et de portes de validation de Hermod : il maintient la ma
 
 *Draft → Proposed → Accepted / Rejected, preuves de porte déterministes et persistance JSON/SQLite sûre en révision.*
 
-## État actuel (Milestone 20-C : annulation en lot et comparaison inter-canevas des revues)
+## État actuel (Milestone 25-A : exigence → spécification de conception)
 
 - Squelette de plugin DSH/Cordis : `name = 'hermod-heimdall'`, `inject = ['tools']`
-- 6 outils : `hermod_advance_stage`, `hermod_check_cross_domain`, `hermod_get_canvas`, `hermod_resolve_decision`, `hermod_resolve_canvas`, `hermod_revise_proposal`
+- 7 outils : `hermod_advance_stage`, `hermod_check_cross_domain`, `hermod_generate_design_spec`, `hermod_get_canvas`, `hermod_resolve_decision`, `hermod_resolve_canvas`, `hermod_revise_proposal`
 - Porte de validation de cohérence inter-domaines (M19-A) : une fois les champs du contrat complets, l'étape `cross_domain` effectue des contrôles déterministes sur les connexions explicites `provides` / `interface` / `depends` de l'arbre de conception — direction du port, type de port, tension du rail d'alimentation (source `voltageOut` face à `voltageMin`/`voltageMax` de la cible, tolérance 0,05 V), protocole de données (les ports spécifiques et les `interfaces` de la sélection doivent tous deux le prendre en charge) — et compare le courant de crête du `powerBudget` du contrat au plus grand `currentMax` des alimentations liées. Les conflits génèrent des nœuds de décision CCS (`interfaces.<edgeId>`) et des points de risque `Critical` et bloquent l'avancement de l'étape ; en l'absence d'instantané de sélection ou de ports, seul « non vérifié » est enregistré, sans jamais deviner. La vérification n'analyse pas le langage naturel et n'accède pas au réseau.
 - Cohérence des broches du micrologiciel (M19-A2) : `hermod.firmware.json` accepte `mcuRef` et `pins[]{pin,net,function?}` optionnels ; lorsque `pins[]` est déclaré, `firmware.check` lit le `schematicPath` du contrat, appelle les `pins[]` exportés du schéma par Thor, filtre les broches du MCU selon `mcuRef` et compare les nets une à une. Codes d'erreur `FIRMWARE_MCU_MISSING`/`FIRMWARE_PIN_DUPLICATE`/`FIRMWARE_PIN_MISSING`/`FIRMWARE_PIN_NET_MISMATCH`/`FIRMWARE_SCHEMATIC_MISSING`/`FIRMWARE_SCHEMATIC_UNAVAILABLE` ; le résultat porte `pinCheck{mcuRef,declared,matched,mismatched,missing,unused}`. Comparaison déterministe uniquement, aucune compilation n'est exécutée.
 - Devis fournisseurs simulés (M19-B1) : `quotes.refresh` appelle l'adaptateur fournisseur de Mimir (actuellement un simulateur déterministe) pour les sélections principales liées, écrit les devis dans `DesignSelection.offers`, et les règles BOM existantes recalculent les risques de stock/MOQ/délai. Prend en charge les scénarios `normal`/`shortage`/`price-spike`/`long-lead`/`no-offer` ; un adaptateur absent renvoie `CANVAS_QUOTES_UNAVAILABLE`, et une charge utile invalide ou un échec d'appel renvoie également une erreur structurée sans écrire de révision. L'adaptateur de l'API LCSC en temps réel le remplacera une fois les identifiants configurés ; le protocole reste inchangé.
@@ -74,6 +74,7 @@ Les plugins DSH sont des plugins Cordis (`apply(ctx, config)`) ; les outils visi
 |---|---|
 | `hermod_advance_stage` | Valide le contrat d'étape ; les champs manquants renvoient `clarification_required` + des nœuds de décision ; `cross_domain` exécute aussi la vérification de cohérence inter-domaines ; fait avancer le canevas en cas de réussite |
 | `hermod_check_cross_domain` | Vérification de cohérence inter-domaines en lecture seule, renvoyant `passed` / `library_version` / `errors` / `evidence` / `checks` ; n'écrit pas le canevas |
+| `hermod_generate_design_spec` | Compile une exigence en spécification déterministe (blocs, types de sélection, arbre d'alimentation, interfaces, enveloppe mécanique, cible firmware, plan d'artefacts et lacunes) ; lecture seule |
 | `hermod_get_canvas` | Lit le canevas : état, contrat, nœuds de décision, réponses, points de risque |
 | `hermod_resolve_decision` | Enregistre le choix de l'ingénieur : `optionId` / `freeText` / `fieldValue`, éventuellement réécrit dans le contrat |
 | `hermod_resolve_canvas` | Exécute `accept` / `reject` sur un canevas `Proposed` |
@@ -113,6 +114,12 @@ interface CanvasSnapshot {
 `HermodCanvasService.proposeTree(canvasId, proposal?, expectedRevision?)` lit les exigences depuis le `requirement` du contrat (remplaçable par un `proposal` explicite) et appelle `createDesignTree` pour générer un modèle déterministe : sous la carte fonctionnelle racine, il se divise en 「供电与能源 / 主控与感知 / 人机交互 / 结构与装配 / 固件与逻辑」 (alimentation et énergie / MCU et acquisition / interaction homme-machine / structure et assemblage / micrologiciel et logique), et établit des arêtes de dépendance pour l'alimentation 5V/3.3V, I2C/UART, l'assemblage mécanique et les tests. Le résultat est écrit dans `tree` via `CanvasStore.attachTree`, `revision + 1`, `Accepted` / `Rejected` reviennent automatiquement à `Draft`, et un événement canevas `revised` est émis pour les traces Kvasir. Les mêmes exigences génèrent la même ossature, ce qui rend les modifications ultérieures comparables sous forme de diff.
 
 L'édition de l'arbre de conception est constituée de fonctions pures + écriture atomique : `moveCard` change le parent/l'ordre et réordonne l'`order` des frères, en refusant le déplacement de la racine, l'auto-référence et le déplacement dans un descendant ; `connectCards` valide le type d'arête (provides→power / interface→data / mechanical→mechanical), l'existence et la direction des ports (la source ne doit pas être `in`, la cible ne doit pas être `out`), et refuse les doublons ; `disconnectEdge` supprime la connexion spécifiée ; `setCardStatus` n'autorise que des transitions d'état explicites (Proposed → Accepted/Rejected, Accepted/Rejected → Proposed). `cardReadiness` renvoie `{ready,blockers}` : la carte parente et les cartes sources de toutes les arêtes entrantes doivent être Accepted/Verified/Frozen, sinon une raison de blocage lisible est fournie.
+
+## Exigence → spécification de conception (M25-A)
+
+`buildDesignSpec(contract)` est un compilateur pur et déterministe qui transforme l'exigence du contrat en spécification : blocs fonctionnels avec types de sélection, rails d'alimentation d'entrée/régulés et consommateurs, interfaces typées, enveloppe mécanique et matériau, cible/langage firmware, plan d'artefacts (`schematic` / `board` / `step` / `firmware` / `bom`, tous `planned`) et lacunes explicites. Il ne choisit pas de composant concret, n'invente pas de carte de broches et n'affirme pas qu'un artefact existe.
+
+L'outil `hermod_generate_design_spec` et le RPC authentifié `design.spec` exposent le même résultat en lecture seule. `canvasId` lit le contrat stocké ; `requirement` compile une exigence autonome ; lorsque les deux sont fournis, les champs de l'exigence priment. Les fonctions non prises en charge (caméra, moteur, LoRa, cellulaire, Ethernet, bus industriels, audio) deviennent des lacunes `required` au lieu d'être devinées, et les valeurs par défaut (tension d'entrée, famille de MCU) sont consignées dans `assumptions`. Le compilateur n'écrit aucune révision et n'émet aucun événement. La matérialisation des artefacts est le prochain jalon.
 
 ## Vérification de cohérence inter-domaines (M19-A)
 
@@ -353,7 +360,8 @@ npx @deepseek-ai/dsh@0.2.2-rc.5 --patch /tmp/hermod.cordis.yml --profile web --n
 - `src/schemas.ts` — schémas de sortie partagés
 - `src/cross-domain.ts` — fonctions pures de cohérence inter-domaines, codes d'erreur et options CCS
 - `src/selection-review.ts` — champs, options et preuves déterministes de la revue de sélection après amélioration
-- `src/tools.ts` — les 6 outils et le rendu visible par le modèle
+- `src/design-spec.ts` — compilateur exigence → spécification de conception
+- `src/tools.ts` — les 7 outils et le rendu visible par le modèle
 - `src/events.ts` — contrat `hermod/canvas-event`
 - `src/config.ts` — configuration Schemastery
 - `tests/` — machine à états, portes, intégration CCS, chaîne d'exécution réelle de `defineTool`
