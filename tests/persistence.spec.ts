@@ -106,6 +106,80 @@ describe('CanvasStore persistence', () => {
     expect(third.get('cv_test').state).toBe('Rejected')
   })
 
+  it('reloads a snapshot whose debug gate report carries a brokkr check', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'heimdall-persist-'))
+    const path = join(dir, 'canvases.json')
+    const store = makeStore(path)
+    store.open({ canvasId: 'cv_firmware', stage: 'debug' })
+    store.recordGateReport('cv_firmware', {
+      stage: 'debug',
+      at: '2026-12-10T00:00:00.000Z',
+      passed: true,
+      blockingKind: 'none',
+      checks: [
+        {
+          executor: 'brokkr',
+          check: 'firmware',
+          tool: 'brokkr_firmware_check',
+          passed: true,
+          library_version: 'hermod-brokkr-firmware@0.1.0',
+          errors: [],
+          evidence: [{ kind: 'firmware', detail: 'manifest and pins pass' }],
+          details: { manifest: { language: 'c' } },
+        },
+      ],
+      evidence: [],
+    })
+
+    const reloaded = makeStore(path)
+    expect(reloaded.has('cv_firmware')).toBe(true)
+    expect(reloaded.get('cv_firmware').gateReports[0]?.checks[0]?.executor).toBe('brokkr')
+  })
+
+  it('still rejects gate reports from an unknown executor', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'heimdall-persist-'))
+    const path = join(dir, 'canvases.json')
+    const seed = makeStore(join(dir, 'seed.json'))
+    seed.open({ canvasId: 'cv_valid', stage: 'debug' })
+    const snapshot = seed.get('cv_valid')
+    const raw = JSON.parse(readFileSync(join(dir, 'seed.json'), 'utf8')) as {
+      version: string
+      canvases: Record<string, unknown>[]
+    }
+    raw.canvases = [
+      {
+        ...snapshot,
+        gateReports: [
+          {
+            stage: 'debug',
+            at: '2026-12-10T00:00:00.000Z',
+            passed: true,
+            blockingKind: 'none',
+            checks: [
+              {
+                executor: 'unknown',
+                check: 'firmware',
+                tool: 'unknown',
+                passed: true,
+                library_version: 'x',
+                errors: [],
+                evidence: [],
+                details: {},
+              },
+            ],
+            evidence: [],
+          },
+        ],
+      },
+    ]
+    writeFileSync(path, JSON.stringify(raw), 'utf8')
+
+    const warnings: string[] = []
+    const reloaded = makeStore(path, warnings)
+    expect(reloaded.ids()).toHaveLength(0)
+    expect(warnings.length).toBeGreaterThan(0)
+  })
+
   it('fails loudly on an unreadable store file', () => {
     const dir = mkdtempSync(join(tmpdir(), 'heimdall-persist-'))
     const path = join(dir, 'canvases.json')

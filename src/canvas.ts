@@ -1553,7 +1553,8 @@ function isRiskHotspot(value: unknown): boolean {
 function isGateCheck(value: unknown): boolean {
   if (!isObject(value)) return false
   return (
-    (value.executor === 'thor' || value.executor === 'magni') &&
+    typeof value.executor === 'string' &&
+    (EXECUTORS as readonly string[]).includes(value.executor) &&
     typeof value.check === 'string' &&
     typeof value.tool === 'string' &&
     typeof value.passed === 'boolean' &&
