@@ -44,6 +44,7 @@ export type WorkspaceArtifactKind =
   | 'schematic'
   | 'pcb'
   | 'step'
+  | 'enclosure'
   | 'mechanical-drawing'
   | 'bom'
   | 'firmware'
@@ -53,6 +54,7 @@ export const WORKSPACE_ARTIFACTS: readonly WorkspaceArtifactKind[] = [
   'schematic',
   'pcb',
   'step',
+  'enclosure',
   'mechanical-drawing',
   'bom',
   'firmware',
@@ -63,6 +65,7 @@ export const WORKSPACE_ARTIFACT_LABELS: Record<WorkspaceArtifactKind, string> = 
   schematic: '原理图',
   pcb: 'PCB 图',
   step: 'STEP 装配',
+  enclosure: '外壳',
   'mechanical-drawing': '机械图纸',
   bom: 'BOM',
   firmware: '固件',
@@ -160,6 +163,7 @@ export type WorkspaceActionCommand =
   | { type: 'select-card'; cardId: string; tab?: string }
   | { type: 'run-gate'; stage: DesignStage }
   | { type: 'generate-drawing'; artifact: WorkspaceArtifactKind }
+  | { type: 'generate-enclosure' }
   | { type: 'generate-manufacturing' }
   | { type: 'check-firmware' }
   | { type: 'build-firmware' }
@@ -316,7 +320,7 @@ const FIELD_ARTIFACT_HINTS: Record<string, WorkspaceArtifactKind> = {
   boardPath: 'pcb',
   stepPath: 'step',
   parts: 'step',
-  enclosure: 'step',
+  enclosure: 'enclosure',
   mounting: 'step',
   mechanicalTolerance: 'step',
 }
@@ -376,6 +380,8 @@ function artifactSource(
       return stringAt(snapshot.contract, ['boardPath'])
     case 'step':
       return stringAt(snapshot.contract, ['stepPath']) ?? partsSource(snapshot)
+    case 'enclosure':
+      return stringAt(snapshot.contract, ['enclosure', 'path'])
     case 'mechanical-drawing':
       return stringAt(snapshot.contract, ['stepPath']) ?? partsSource(snapshot)
     case 'bom':
@@ -451,6 +457,25 @@ function designStep(
   }
 }
 
+function designEnclosure(
+  contract: Record<string, unknown>,
+): { generatedAt?: string; generated: boolean } | undefined {
+  const design = isRecord(contract.design) ? contract.design : undefined
+  const enclosure =
+    design !== undefined && isRecord(design.enclosure) ? design.enclosure : undefined
+  if (design === undefined || enclosure === undefined) return undefined
+  const generatedAt =
+    typeof enclosure.generatedAt === 'string'
+      ? enclosure.generatedAt
+      : typeof design.generatedAt === 'string'
+        ? design.generatedAt
+        : undefined
+  return {
+    ...(generatedAt === undefined ? {} : { generatedAt }),
+    generated: typeof enclosure.path === 'string' && enclosure.path.trim() !== '',
+  }
+}
+
 function artifactStatus(
   snapshot: CanvasSnapshot,
   kind: WorkspaceArtifactKind,
@@ -505,7 +530,9 @@ function artifactStatus(
         ? designBoard(snapshot.contract)
         : kind === 'step'
           ? designStep(snapshot.contract)
-          : undefined
+          : kind === 'enclosure'
+            ? designEnclosure(snapshot.contract)
+            : undefined
   const designPassed =
     design === undefined
       ? false
@@ -513,7 +540,9 @@ function artifactStatus(
         ? design.ercPassed
         : 'drcPassed' in design
           ? design.drcPassed
-          : design.exported
+          : 'exported' in design
+            ? design.exported
+            : design.generated
   const failed = record?.passed === false || (report !== undefined && !report.passed)
   if (failed) {
     return {
@@ -835,7 +864,12 @@ export function buildWorkspaceProjection(
               const path = artifactSource(snapshot, 'manufacturing')
               return path === undefined ? undefined : { field: 'boardPath', path }
             })()
-          : (() => {
+          : kind === 'enclosure'
+            ? (() => {
+                const path = stringAt(snapshot.contract, ['stepPath'])
+                return path === undefined ? undefined : { field: 'stepPath', path }
+              })()
+            : (() => {
               const resolution = resolveDrawingSource(snapshot.contract, kind)
               return resolution.ok
                 ? {
@@ -1051,6 +1085,7 @@ export function buildWorkspaceProjection(
       case 'pcb':
         return tree.cards.filter((card) => cardStageSet(card).has('electrical'))
       case 'step':
+      case 'enclosure':
       case 'mechanical-drawing':
         return tree.cards.filter((card) => card.kind === 'mechanical')
       case 'bom':
@@ -1214,6 +1249,28 @@ export function buildWorkspaceProjection(
       )
       continue
     }
+    if (kind === 'enclosure') {
+      nextActions.push(
+        action(
+          snapshot,
+          'enclosure:generate',
+          node.status === 'failed' ? 'critical' : source === undefined ? 'normal' : 'high',
+          'drawing',
+          '生成外壳',
+          source === undefined
+            ? '缺少 stepPath；先生成板 STEP。'
+            : node.status === 'failed'
+              ? '最近外壳生成失败，请检查包络后重试。'
+              : '板 STEP 已就绪，可在需求包络内生成开放顶壳。',
+          node.id,
+          source === undefined
+            ? { type: 'fill-contract', stage: snapshot.stage, field: 'stepPath' }
+            : { type: 'generate-enclosure' },
+          'mechanical',
+        ),
+      )
+      continue
+    }
     const priority: WorkspaceAction['priority'] =
       node.status === 'failed' ? 'critical' : 'normal'
     nextActions.push(
@@ -1314,6 +1371,8 @@ function artifactSourceField(kind: WorkspaceArtifactKind): string {
     case 'pcb':
     case 'step':
       return 'boardPath'
+    case 'enclosure':
+      return 'stepPath'
     case 'mechanical-drawing':
       return 'stepPath'
     case 'firmware':

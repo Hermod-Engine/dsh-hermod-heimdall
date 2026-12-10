@@ -44,6 +44,7 @@ import {
   createGenerateDesignSpecTool,
   createGenerateBoardTool,
   createGenerateDesignTool,
+  createGenerateEnclosureTool,
   createGenerateStepTool,
   createGetCanvasTool,
   createResolveCanvasTool,
@@ -143,6 +144,7 @@ export type {
   CanvasCandidateOutcome,
   CanvasBoardOutcome,
   CanvasDesignOutcome,
+  CanvasEnclosureOutcome,
   CanvasStepOutcome,
   CanvasDiagnosticsOutcome,
   CanvasFirmwareBuildOutcome,
@@ -150,6 +152,7 @@ export type {
   CanvasFirmwareRunner,
   CanvasExportStepRunner,
   CanvasGenerateBoardRunner,
+  CanvasGenerateEnclosureRunner,
   CanvasGenerateSchematicRunner,
   CanvasQuoteItem,
   CanvasQuoteOutcome,
@@ -775,6 +778,17 @@ export function apply(ctx: Context, config: Config): void {
       }
       return await service.exportStep(input, signal)
     },
+    runGenerateEnclosure: async (input, signal) => {
+      const service = ctx.get(MECHANICAL_SERVICE) as
+        | Partial<MechanicalServiceLike>
+        | undefined
+      if (service === undefined || typeof service.generateEnclosure !== 'function') {
+        throw new Error(
+          'hermodMechanical.generateEnclosure is not available (Magni missing or too old).',
+        )
+      }
+      return await service.generateEnclosure(input, signal)
+    },
     runSchematic: async (input) => {
       const service = ctx.get(ELECTRICAL_SERVICE) as Partial<ElectricalServiceLike> | undefined
       if (service === undefined || typeof service.exportSchematic !== 'function') {
@@ -898,6 +912,8 @@ export function apply(ctx: Context, config: Config): void {
     canvasService.generateBoard(canvasId, input)
   deps.generateStep = (canvasId, input) =>
     canvasService.generateStep(canvasId, input)
+  deps.generateEnclosure = (canvasId, input) =>
+    canvasService.generateEnclosure(canvasId, input)
   ctx.effect(() => () => canvasService.dispose())
   ctx.provide(CANVAS_SERVICE, canvasService)
   ctx.inject(['connection', 'webServer'], (scope) => {
@@ -912,13 +928,14 @@ export function apply(ctx: Context, config: Config): void {
   ctx.tools.register(createGenerateDesignTool(deps))
   ctx.tools.register(createGenerateBoardTool(deps))
   ctx.tools.register(createGenerateStepTool(deps))
+  ctx.tools.register(createGenerateEnclosureTool(deps))
   ctx.tools.register(createGetCanvasTool(deps))
   ctx.tools.register(createResolveDecisionTool(deps))
   ctx.tools.register(createResolveCanvasTool(deps))
   ctx.tools.register(createReviseProposalTool(deps))
 
   ctx.logger(name).info(
-    'registered 10 Hermod gate tools (autoPropose=%s, recommendations=%s, stages=%s)',
+    'registered 11 Hermod gate tools (autoPropose=%s, recommendations=%s, stages=%s)',
     config.autoPropose,
     config.recommendations,
     Object.keys(config.stageRequirements).join(','),

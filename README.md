@@ -14,10 +14,10 @@ Hermod's orchestration and gate plugin: it maintains the design-stage state mach
 
 *Draft → Proposed → Accepted / Rejected, deterministic gate evidence, and revision-safe JSON/SQLite persistence.*
 
-## Current status (Milestone 25-B: schematic materialization)
+## Current status (M25-F: generated enclosure materialization)
 
 - DSH/Cordis plugin skeleton: `name = 'hermod-heimdall'`, `inject = ['tools']`
-- 10 tools: `hermod_advance_stage`, `hermod_check_cross_domain`, `hermod_generate_design_spec`, `hermod_generate_design`, `hermod_generate_board`, `hermod_generate_step`, `hermod_get_canvas`, `hermod_resolve_decision`, `hermod_resolve_canvas`, `hermod_revise_proposal`
+- 11 tools: `hermod_advance_stage`, `hermod_check_cross_domain`, `hermod_generate_design_spec`, `hermod_generate_design`, `hermod_generate_board`, `hermod_generate_step`, `hermod_generate_enclosure`, `hermod_get_canvas`, `hermod_resolve_decision`, `hermod_resolve_canvas`, `hermod_revise_proposal`
 - Cross-domain consistency gate (M19-A): once contract fields are complete, the `cross_domain` stage performs deterministic checks on the design tree's explicit `provides` / `interface` / `depends` connections — port direction, port type, power-rail voltage (source `voltageOut` vs. target `voltageMin`/`voltageMax`, 0.05 V tolerance), data protocol (specific ports and selection `interfaces` must both support it) — and compares the contract `powerBudget` peak current against the largest `currentMax` of bound power selections. Conflicts generate CCS decision nodes (`interfaces.<edgeId>`) and `Critical` hotspots and block stage advancement; when a selection snapshot is missing or ports are absent it only records "not checked" and never guesses. The check does not parse natural language and does not access the network.
 - Firmware pin consistency (M19-A2): `hermod.firmware.json` adds optional `mcuRef` and `pins[]{pin,net,function?}`; when `pins[]` is declared, `firmware.check` reads the contract `schematicPath`, calls Thor's schematic-exported `pins[]`, filters MCU pins by `mcuRef` and compares nets one by one. Error codes `FIRMWARE_MCU_MISSING`/`FIRMWARE_PIN_DUPLICATE`/`FIRMWARE_PIN_MISSING`/`FIRMWARE_PIN_NET_MISMATCH`/`FIRMWARE_SCHEMATIC_MISSING`/`FIRMWARE_SCHEMATIC_UNAVAILABLE`; results carry `pinCheck{mcuRef,declared,matched,mismatched,missing,unused}`. Deterministic comparison only; no build is executed.
 - Simulated supplier quotes (M19-B1): `quotes.refresh` calls Mimir's supplier adapter (currently a deterministic simulator) for bound primary selections, writes quotes into `DesignSelection.offers`, and the existing BOM rules recompute stock/MOQ/lead-time risk. Supports the `normal`/`shortage`/`price-spike`/`long-lead`/`no-offer` scenarios; a missing adapter returns `CANVAS_QUOTES_UNAVAILABLE`, and invalid payloads or call failures also return structured errors without writing a revision. The live LCSC API adapter will replace it once credentials are configured; the protocol stays the same.
@@ -139,6 +139,16 @@ The `hermod_generate_design_spec` tool and the authenticated `design.spec` RPC e
 ## Envelope-aware board materialization (M25-E)
 
 `generateBoard` passes the compiled specification’s `mechanical.envelope` to Thor, which now chooses a deterministic grid when an envelope exists and preserves the original single-row layout when it does not. `contract.design.board` records `placement`, `columns`, `rows`, `fitsEnvelope` and the parsed `envelope` alongside the existing counts and DRC evidence. When no grid can fit, Heimdall maps the executor’s `BOARD_ENVELOPE_TOO_SMALL` to `CANVAS_BOARD_ENVELOPE_TOO_SMALL` and leaves the revision and `boardPath` untouched. Installed-state verification: a 120 × 80 × 30 mm requirement produced a 4 × 2 grid on a 70.32 × 58.16 mm board with 0 DRC errors / 0 unconnected, the STEP bounding box measured 70.32 × 58.16 × 1.52 mm, and the mechanical gate passed against the requirement envelope with CadQuery 2.8.0, moving the canvas to `Proposed`.
+
+## Enclosure materialization (M25-F)
+
+`hermod_generate_enclosure` and `design.generate` with `artifact: "enclosure"` require `contract.stepPath` and a compiled mechanical envelope. Heimdall calls Magni `generateEnclosure` with the real board STEP and envelope; on success it writes `contract.enclosure{path,interior,outer,envelope,wallThicknessMm,clearanceMm,floorThicknessMm,supportCount,supports,fitsEnvelope,bytes,generatedAt,tool,library_version}` and `contract.design.enclosure` with the same core fields, returns the canvas to `Draft` through CAS and emits `revised`. Because the generated `interior` lands in `contract.enclosure`, the existing mechanical gate's `magni_geometry_check` containment uses the generated cavity without any gate changes.
+
+Error codes: `CANVAS_ENCLOSURE_GENERATION_FAILED` (executor failure), `CANVAS_ENCLOSURE_ENVELOPE_TOO_SMALL` (shell cannot fit the requirement envelope), `CANVAS_DESIGN_INCOMPLETE` (no `stepPath` or no envelope), and `CANVAS_DESIGN_UNAVAILABLE` (Magni missing). None of them changes the revision or writes an enclosure path.
+
+The workspace adds a fixed `enclosure` artifact (source `stepPath`, status from `design.enclosure`), a `generate-enclosure` next action when a STEP exists, and `contract.enclosure` field hints now land on that artifact. The canvas Inspector's design tab exposes 「生成外壳」 (disabled until `stepPath` exists) and shows the path, wall thickness, support count, envelope fit and byte count.
+
+Installed-state verification: a 70.32 × 58.16 × 1.52 mm board STEP inside a 120 × 80 × 30 mm envelope generated a 45,592 B open-top shell (2 mm walls, 4 supports, interior 78.32 × 66.16 × 8.52 mm), CadQuery 2.8.0 containment passed, revision moved to 2 `Draft`; a 30 × 20 × 10 mm envelope returned `CANVAS_ENCLOSURE_ENVELOPE_TOO_SMALL` with the required 82.32 × 70.16 × 10.52 mm.
 
 ## Cross-domain consistency check (M19-A)
 
@@ -353,7 +363,7 @@ pnpm test
 pnpm build
 ```
 
-Test coverage: state machine, contract write-back, decision answering, accept/reject, duplicate-gate deduplication, downstream preview, Mimir recommendation write-back, event publishing, the real `defineTool` execution path, plus manufacturing package normalization/readiness checks/file loss, DFM normalization/failure blocking, handoff manifest checksums, simulated board house quote determinism/scenarios/invalid input, simulated ordering and receipt persistence, not-ready and adapter-failure branches, post-upgrade selection review keep/switch/defer/constraint failure and workspace attribution, batch reviews, batch undo, switch undo, history parsing, cross-canvas comparison and replay plan/apply/skip reasons/no-op/CAS, design spec compilation, schematic/PCB/STEP generation, envelope-aware placement, too-small envelope mapping, per-artifact timestamps and workspace readiness (223 tests).
+Test coverage: state machine, contract write-back, decision answering, accept/reject, duplicate-gate deduplication, downstream preview, Mimir recommendation write-back, event publishing, the real `defineTool` execution path, plus manufacturing package normalization/readiness checks/file loss, DFM normalization/failure blocking, handoff manifest checksums, simulated board house quote determinism/scenarios/invalid input, simulated ordering and receipt persistence, not-ready and adapter-failure branches, post-upgrade selection review keep/switch/defer/constraint failure and workspace attribution, batch reviews, batch undo, switch undo, history parsing, cross-canvas comparison and replay plan/apply/skip reasons/no-op/CAS, design spec compilation, schematic/PCB/STEP generation, enclosure generation + too-small mapping + workspace artifact, envelope-aware placement, too-small envelope mapping, per-artifact timestamps and workspace readiness (230 tests).
 
 ## Mounting locally into DSH
 
@@ -380,7 +390,7 @@ npx @deepseek-ai/dsh@0.2.2-rc.5 --patch /tmp/hermod.cordis.yml --profile web --n
 - `src/cross-domain.ts` — cross-domain consistency pure functions, error codes and CCS options
 - `src/selection-review.ts` — deterministic fields, options and evidence for post-upgrade selection review
 - `src/design-spec.ts` — requirement-to-design specification compiler
-- `src/tools.ts` — the 10 tools and model-visible rendering
+- `src/tools.ts` — the 11 tools and model-visible rendering
 - `src/events.ts` — `hermod/canvas-event` contract
 - `src/config.ts` — Schemastery configuration
 - `tests/` — state machine, gates, CCS integration, real `defineTool` execution path

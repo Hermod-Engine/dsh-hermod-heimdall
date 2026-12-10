@@ -14,10 +14,10 @@ Plugin d'orchestration et de portes de validation de Hermod : il maintient la ma
 
 *Draft → Proposed → Accepted / Rejected, preuves de porte déterministes et persistance JSON/SQLite sûre en révision.*
 
-## État actuel (Jalon 25-B : matérialisation du schéma)
+## État actuel (Jalon 25-F : matérialisation du boîtier généré)
 
 - Squelette de plugin DSH/Cordis : `name = 'hermod-heimdall'`, `inject = ['tools']`
-- 10 outils : `hermod_advance_stage`, `hermod_check_cross_domain`, `hermod_generate_design_spec`, `hermod_generate_design`, `hermod_generate_board`, `hermod_generate_step`, `hermod_get_canvas`, `hermod_resolve_decision`, `hermod_resolve_canvas`, `hermod_revise_proposal`
+- 11 outils : `hermod_advance_stage`, `hermod_check_cross_domain`, `hermod_generate_design_spec`, `hermod_generate_design`, `hermod_generate_board`, `hermod_generate_step`, `hermod_generate_enclosure`, `hermod_get_canvas`, `hermod_resolve_decision`, `hermod_resolve_canvas`, `hermod_revise_proposal`
 - Porte de validation de cohérence inter-domaines (M19-A) : une fois les champs du contrat complets, l'étape `cross_domain` effectue des contrôles déterministes sur les connexions explicites `provides` / `interface` / `depends` de l'arbre de conception — direction du port, type de port, tension du rail d'alimentation (source `voltageOut` face à `voltageMin`/`voltageMax` de la cible, tolérance 0,05 V), protocole de données (les ports spécifiques et les `interfaces` de la sélection doivent tous deux le prendre en charge) — et compare le courant de crête du `powerBudget` du contrat au plus grand `currentMax` des alimentations liées. Les conflits génèrent des nœuds de décision CCS (`interfaces.<edgeId>`) et des points de risque `Critical` et bloquent l'avancement de l'étape ; en l'absence d'instantané de sélection ou de ports, seul « non vérifié » est enregistré, sans jamais deviner. La vérification n'analyse pas le langage naturel et n'accède pas au réseau.
 - Cohérence des broches du micrologiciel (M19-A2) : `hermod.firmware.json` accepte `mcuRef` et `pins[]{pin,net,function?}` optionnels ; lorsque `pins[]` est déclaré, `firmware.check` lit le `schematicPath` du contrat, appelle les `pins[]` exportés du schéma par Thor, filtre les broches du MCU selon `mcuRef` et compare les nets une à une. Codes d'erreur `FIRMWARE_MCU_MISSING`/`FIRMWARE_PIN_DUPLICATE`/`FIRMWARE_PIN_MISSING`/`FIRMWARE_PIN_NET_MISMATCH`/`FIRMWARE_SCHEMATIC_MISSING`/`FIRMWARE_SCHEMATIC_UNAVAILABLE` ; le résultat porte `pinCheck{mcuRef,declared,matched,mismatched,missing,unused}`. Comparaison déterministe uniquement, aucune compilation n'est exécutée.
 - Devis fournisseurs simulés (M19-B1) : `quotes.refresh` appelle l'adaptateur fournisseur de Mimir (actuellement un simulateur déterministe) pour les sélections principales liées, écrit les devis dans `DesignSelection.offers`, et les règles BOM existantes recalculent les risques de stock/MOQ/délai. Prend en charge les scénarios `normal`/`shortage`/`price-spike`/`long-lead`/`no-offer` ; un adaptateur absent renvoie `CANVAS_QUOTES_UNAVAILABLE`, et une charge utile invalide ou un échec d'appel renvoie également une erreur structurée sans écrire de révision. L'adaptateur de l'API LCSC en temps réel le remplacera une fois les identifiants configurés ; le protocole reste inchangé.
@@ -139,6 +139,16 @@ L'outil `hermod_generate_design_spec` et le RPC authentifié `design.spec` expos
 ## Matérialisation de carte selon l'enveloppe (M25-E)
 
 `generateBoard` transmet `mechanical.envelope` de la spécification compilée à Thor, qui choisit désormais une grille déterministe lorsqu'une enveloppe existe et conserve le placement sur une ligne sinon. `contract.design.board` enregistre `placement`, `columns`, `rows`, `fitsEnvelope` et l'`envelope` analysée en plus des comptes et preuves DRC. Si aucune grille ne tient, Heimdall mappe `BOARD_ENVELOPE_TOO_SMALL` de l'exécuteur vers `CANVAS_BOARD_ENVELOPE_TOO_SMALL` sans toucher la révision ni `boardPath`. Vérification en état installé : une exigence de 120 × 80 × 30 mm a produit une grille 4 × 2 sur une carte de 70,32 × 58,16 mm avec 0 erreur DRC / 0 non connecté ; la boîte englobante STEP mesure 70,32 × 58,16 × 1,52 mm, et la porte mécanique a réussi face à l'enveloppe de l'exigence avec CadQuery 2.8.0, faisant passer le canevas à `Proposed`.
+
+## Matérialisation du boîtier (M25-F)
+
+`hermod_generate_enclosure` et `design.generate` avec `artifact: "enclosure"` exigent `contract.stepPath` et une enveloppe mécanique compilée. Heimdall appelle Magni `generateEnclosure` avec le STEP réel de la carte et l'enveloppe ; en cas de succès il écrit `contract.enclosure{path,interior,outer,envelope,wallThicknessMm,clearanceMm,floorThicknessMm,supportCount,supports,fitsEnvelope,bytes,generatedAt,tool,library_version}` et `contract.design.enclosure`, rouvre `Draft` via CAS et émet `revised`. L'`interior` généré étant écrit dans `contract.enclosure`, la porte mécanique existante (`magni_geometry_check`) contrôle directement la cavité générée, sans modification.
+
+Codes d'erreur : `CANVAS_ENCLOSURE_GENERATION_FAILED` (échec de l'exécuteur), `CANVAS_ENCLOSURE_ENVELOPE_TOO_SMALL` (coque incompatible avec l'enveloppe), `CANVAS_DESIGN_INCOMPLETE` (pas de `stepPath` ou d'enveloppe), `CANVAS_DESIGN_UNAVAILABLE` (Magni absent). Aucun ne change la révision ni n'écrit de chemin de boîtier.
+
+Le workspace ajoute l'artefact fixe `enclosure` (source `stepPath`, statut dérivé de `design.enclosure`), une action suivante `generate-enclosure` lorsqu'un STEP existe, et les indices de champ `contract.enclosure` pointent désormais vers cet artefact. L'onglet design de l'Inspector expose 「生成外壳」 (désactivé sans `stepPath`) et affiche le chemin, l'épaisseur, le nombre de supports, l'adaptation à l'enveloppe et le nombre d'octets.
+
+Vérification en état installé : un STEP de carte 70,32 × 58,16 × 1,52 mm dans une enveloppe 120 × 80 × 30 mm a généré une coque ouverte de 45 592 B (parois 2 mm, 4 supports, cavité 78,32 × 66,16 × 8,52 mm), la contenance CadQuery 2.8.0 a passé, révision 2 `Draft` ; une enveloppe 30 × 20 × 10 mm a renvoyé `CANVAS_ENCLOSURE_ENVELOPE_TOO_SMALL` avec les 82,32 × 70,16 × 10,52 mm requis.
 
 ## Vérification de cohérence inter-domaines (M19-A)
 
@@ -353,7 +363,7 @@ pnpm test
 pnpm build
 ```
 
-Couverture des tests : machine à états, réécriture de contrat, réponse aux décisions, acceptation/rejet, déduplication des portes répétées, aperçu en aval, réécriture des recommandations Mimir, publication d'événements, chaîne d'exécution réelle de `defineTool`, ainsi que normalisation/préparation/perte de fichier du paquet de fabrication, normalisation DFM/blocage sur échec, sommes de contrôle du manifeste de livraison, déterminisme/scénarios/entrées invalides des devis d'usine simulée, commande simulée et persistance du reçu, branches non prêt et échec d'adaptateur, revue de sélection après amélioration (conservation/changement/report/échec de contrainte et rattachement workspace), revues en lot, annulation en lot, annulation de changement, analyse d'historique, comparaison inter-canevas et plan/application/raisons d'ignorance/no-op/CAS du rejeu, compilation de spécification, génération schéma/PCB/STEP, placement selon l’enveloppe, mapping d’enveloppe trop petite, horodatages par artefact et préparation du workspace (223 tests).
+Couverture des tests : machine à états, réécriture de contrat, réponse aux décisions, acceptation/rejet, déduplication des portes répétées, aperçu en aval, réécriture des recommandations Mimir, publication d'événements, chaîne d'exécution réelle de `defineTool`, ainsi que normalisation/préparation/perte de fichier du paquet de fabrication, normalisation DFM/blocage sur échec, sommes de contrôle du manifeste de livraison, déterminisme/scénarios/entrées invalides des devis d'usine simulée, commande simulée et persistance du reçu, branches non prêt et échec d'adaptateur, revue de sélection après amélioration (conservation/changement/report/échec de contrainte et rattachement workspace), revues en lot, annulation en lot, annulation de changement, analyse d'historique, comparaison inter-canevas et plan/application/raisons d'ignorance/no-op/CAS du rejeu, compilation de spécification, génération schéma/PCB/STEP, génération de boîtier + mapping trop petit + artefact workspace, placement selon l’enveloppe, mapping d’enveloppe trop petite, horodatages par artefact et préparation du workspace (230 tests).
 
 ## Montage local dans DSH
 
@@ -380,7 +390,7 @@ npx @deepseek-ai/dsh@0.2.2-rc.5 --patch /tmp/hermod.cordis.yml --profile web --n
 - `src/cross-domain.ts` — fonctions pures de cohérence inter-domaines, codes d'erreur et options CCS
 - `src/selection-review.ts` — champs, options et preuves déterministes de la revue de sélection après amélioration
 - `src/design-spec.ts` — compilateur exigence → spécification de conception
-- `src/tools.ts` — les 10 outils et le rendu visible par le modèle
+- `src/tools.ts` — les 11 outils et le rendu visible par le modèle
 - `src/events.ts` — contrat `hermod/canvas-event`
 - `src/config.ts` — configuration Schemastery
 - `tests/` — machine à états, portes, intégration CCS, chaîne d'exécution réelle de `defineTool`

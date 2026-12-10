@@ -30,8 +30,8 @@ describe('workspace projection', () => {
     expect(projection.nodes.filter((node) => node.kind === 'product')).toHaveLength(1)
     expect(projection.nodes.filter((node) => node.kind === 'domain')).toHaveLength(5)
     expect(projection.nodes.filter((node) => node.kind === 'card')).toHaveLength(11)
-    expect(projection.nodes.filter((node) => node.kind === 'artifact')).toHaveLength(7)
-    expect(projection.summary).toMatchObject({ domains: 5, cards: 11, artifacts: 7 })
+    expect(projection.nodes.filter((node) => node.kind === 'artifact')).toHaveLength(8)
+    expect(projection.summary).toMatchObject({ domains: 5, cards: 11, artifacts: 8 })
 
     const root = projection.nodes.find((node) => node.kind === 'product')
     expect(root?.layer).toBe(0)
@@ -204,6 +204,45 @@ describe('workspace projection', () => {
     expect(
       projection.nextActions.find((action) => action.targetId === step?.id),
     ).toBeUndefined()
+  })
+
+  it('projects the enclosure from its generation source and record', () => {
+    const { store, snapshot: canvas } = proposalCanvas()
+    store.setContract(canvas.id, {
+      stepPath: '/designs/board.step',
+      design: {
+        version: 'hermod-design-spec@0.1.0',
+        generatedAt: '2026-12-10T03:00:00.000Z',
+        step: { path: '/designs/board.step', generatedAt: '2026-12-10T03:00:00.000Z' },
+      },
+    })
+    const before = buildWorkspaceProjection(store.get(canvas.id))
+    const planned = before.nodes.find((node) => node.artifactKind === 'enclosure')
+    expect(planned?.status).toBe('planned')
+    expect(planned?.source).toEqual({ field: 'stepPath', path: '/designs/board.step' })
+
+    store.setContract(canvas.id, {
+      enclosure: {
+        path: '/designs/enclosure.step',
+        interior: { min: [-39.16, -33.08, -3], max: [39.16, 33.08, 5.52] },
+      },
+      design: {
+        version: 'hermod-design-spec@0.1.0',
+        generatedAt: '2026-12-10T04:00:00.000Z',
+        enclosure: {
+          path: '/designs/enclosure.step',
+          generatedAt: '2026-12-10T04:00:00.000Z',
+          tool: 'magni_generate_enclosure',
+          wallThicknessMm: 2,
+          supportCount: 4,
+        },
+      },
+    })
+    const after = buildWorkspaceProjection(store.get(canvas.id))
+    const enclosure = after.nodes.find((node) => node.artifactKind === 'enclosure')
+    expect(enclosure?.status).toBe('ready')
+    expect(enclosure?.source).toEqual({ field: 'stepPath', path: '/designs/board.step' })
+    expect(enclosure?.generatedAt).toBe('2026-12-10T04:00:00.000Z')
   })
 
   it('projects the manufacturing package and its next action', () => {

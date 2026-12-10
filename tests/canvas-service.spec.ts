@@ -2692,6 +2692,202 @@ describe('debug sessions', () => {
     rmSync(root, { recursive: true, force: true })
   })
 
+  it('generates an enclosure around the board STEP and writes the gate interior', async () => {
+    const store = makeStore()
+    const root = mkdtempSync(join(tmpdir(), 'hermod-design-'))
+    const seen: {
+      envelope: { min: number[]; max: number[] }
+      boardStepPath: string
+      outputPath?: string
+    }[] = []
+    const service = new HermodCanvasService(store, {
+      designRoot: root,
+      runGenerateEnclosure: async (request) => {
+        seen.push(request)
+        return {
+          passed: true,
+          tool: 'magni_generate_enclosure',
+          library_version: 'hermod-magni-generate-enclosure@0.1.0',
+          errors: [],
+          evidence: [{ kind: 'enclosure', detail: 'open-top shell' }],
+          details: {
+            enclosurePath: request.outputPath,
+            interior: { min: [-39.16, -33.08, -3], max: [39.16, 33.08, 5.52] },
+            outer: { min: [-41.16, -35.08, -5], max: [41.16, 35.08, 5.52] },
+            envelope: request.envelope,
+            wallThicknessMm: 2,
+            clearanceMm: 4,
+            floorThicknessMm: 2,
+            supportCount: 4,
+            supports: [{ id: 'support-1', x: -31.16, y: -25.08 }],
+            fitsEnvelope: true,
+            bytes: 45592,
+          },
+        }
+      },
+    })
+    const canvas = service.open({
+      stage: 'proposal',
+      contract: {
+        requirement: {
+          name: 'Enclosed Node',
+          useCase: 'Temperature monitoring over USB 5 V.',
+          form: '120x80x30 mm enclosure',
+          power: 'USB 5 V',
+          interfaces: 'I2C',
+        },
+        stepPath: '/designs/board.step',
+      },
+    })
+
+    const outcome = await service.generateEnclosure(canvas.id)
+    expect(seen).toHaveLength(1)
+    expect(seen[0]?.boardStepPath).toBe('/designs/board.step')
+    expect(seen[0]?.envelope).toEqual({ min: [-60, -40, -15], max: [60, 40, 15] })
+    expect(seen[0]?.outputPath).toBe(join(root, canvas.id, 'enclosure.step'))
+    expect(outcome.enclosurePath).toBe(seen[0]?.outputPath)
+    expect(outcome.generation.passed).toBe(true)
+    expect(outcome.snapshot.state).toBe('Draft')
+    expect(outcome.snapshot.revision).toBe(canvas.revision + 1)
+    expect(outcome.snapshot.contract.stepPath).toBe('/designs/board.step')
+    expect(outcome.snapshot.contract.enclosure).toMatchObject({
+      path: outcome.enclosurePath,
+      interior: { min: [-39.16, -33.08, -3], max: [39.16, 33.08, 5.52] },
+      wallThicknessMm: 2,
+      supportCount: 4,
+      fitsEnvelope: true,
+      bytes: 45592,
+      tool: 'magni_generate_enclosure',
+    })
+    expect(outcome.snapshot.contract.design).toMatchObject({
+      version: 'hermod-design-spec@0.1.0',
+      enclosure: {
+        path: outcome.enclosurePath,
+        interior: { min: [-39.16, -33.08, -3], max: [39.16, 33.08, 5.52] },
+        wallThicknessMm: 2,
+        supportCount: 4,
+      },
+    })
+    rmSync(root, { recursive: true, force: true })
+  })
+
+  it('rejects enclosure generation before a board STEP exists', async () => {
+    const store = makeStore()
+    let called = 0
+    const service = new HermodCanvasService(store, {
+      runGenerateEnclosure: async () => {
+        called += 1
+        return { passed: true }
+      },
+    })
+    const canvas = service.open({
+      stage: 'proposal',
+      contract: {
+        requirement: {
+          name: 'No STEP',
+          useCase: 'Temperature monitoring over USB 5 V.',
+          form: '120x80x30 mm enclosure',
+          power: 'USB 5 V',
+        },
+      },
+    })
+
+    await expect(service.generateEnclosure(canvas.id)).rejects.toMatchObject({
+      code: 'CANVAS_DESIGN_INCOMPLETE',
+      message: expect.stringContaining('stepPath'),
+    })
+    expect(called).toBe(0)
+    expect(service.get(canvas.id).revision).toBe(canvas.revision)
+  })
+
+  it('maps a too-small enclosure envelope without moving the revision', async () => {
+    const store = makeStore()
+    const service = new HermodCanvasService(store, {
+      runGenerateEnclosure: async () => ({
+        passed: false,
+        tool: 'magni_generate_enclosure',
+        library_version: 'hermod-magni-generate-enclosure@0.1.0',
+        errors: [
+          {
+            code: 'ENCLOSURE_ENVELOPE_TOO_SMALL',
+            message: 'enclosure needs at least 82.32 x 70.16 x 10.52 mm around the board',
+          },
+        ],
+        evidence: [],
+        details: {},
+      }),
+    })
+    const canvas = service.open({
+      stage: 'proposal',
+      contract: {
+        requirement: {
+          name: 'Tiny Enclosure',
+          useCase: 'Temperature monitoring over USB 5 V.',
+          form: '30x20x10 mm enclosure',
+          power: 'USB 5 V',
+        },
+        stepPath: '/designs/board.step',
+      },
+    })
+
+    await expect(service.generateEnclosure(canvas.id)).rejects.toMatchObject({
+      code: 'CANVAS_ENCLOSURE_ENVELOPE_TOO_SMALL',
+      message: expect.stringContaining('82.32'),
+    })
+    expect(service.get(canvas.id).revision).toBe(canvas.revision)
+    expect(service.get(canvas.id).contract.enclosure).toBeUndefined()
+  })
+
+  it('dispatches design.generate with artifact=enclosure', async () => {
+    const store = makeStore()
+    const root = mkdtempSync(join(tmpdir(), 'hermod-design-'))
+    const service = new HermodCanvasService(store, {
+      designRoot: root,
+      runGenerateEnclosure: async (request) => ({
+        passed: true,
+        tool: 'magni_generate_enclosure',
+        library_version: 'hermod-magni-generate-enclosure@0.1.0',
+        errors: [],
+        evidence: [],
+        details: {
+          enclosurePath: request.outputPath,
+          interior: { min: [-1, -1, -1], max: [1, 1, 1] },
+          outer: { min: [-3, -3, -3], max: [3, 3, 3] },
+          wallThicknessMm: 2,
+          supportCount: 4,
+          fitsEnvelope: true,
+          bytes: 10,
+        },
+      }),
+    })
+    const canvas = service.open({
+      stage: 'proposal',
+      contract: {
+        requirement: {
+          name: 'Dispatch Enclosure',
+          useCase: 'Temperature monitoring over USB 5 V.',
+          form: '120x80x30 mm enclosure',
+          power: 'USB 5 V',
+        },
+        stepPath: '/designs/board.step',
+      },
+    })
+
+    const dispatched = await dispatchCanvas(service, 'design.generate', {
+      canvasId: canvas.id,
+      artifact: 'enclosure',
+    })
+    expect(dispatched.ok).toBe(true)
+    if (!dispatched.ok) return
+    expect(dispatched.value).toMatchObject({
+      enclosurePath: join(root, canvas.id, 'enclosure.step'),
+      interior: { min: [-1, -1, -1], max: [1, 1, 1] },
+      spec: { version: 'hermod-design-spec@0.1.0' },
+      generation: { passed: true },
+    })
+    rmSync(root, { recursive: true, force: true })
+  })
+
   it('rejects an unknown design artifact before calling an executor', async () => {
     const store = makeStore()
     let called = 0

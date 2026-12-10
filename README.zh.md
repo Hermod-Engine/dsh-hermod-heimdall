@@ -14,10 +14,10 @@ Hermod 的编排与门禁插件：维护设计阶段状态机、校验阶段契�
 
 *Draft → Proposed → Accepted / Rejected，确定性门禁证据，以及 revision 安全的 JSON/SQLite 持久化。*
 
-## 当前状态（Milestone 25-B：原理图物化）
+## 当前状态（M25-F：生成外壳物化）
 
 - DSH/Cordis 插件骨架：`name = 'hermod-heimdall'`，`inject = ['tools']`
-- 10 个工具：`hermod_advance_stage`、`hermod_check_cross_domain`、`hermod_generate_design_spec`、`hermod_generate_design`、`hermod_generate_board`、`hermod_generate_step`、`hermod_get_canvas`、`hermod_resolve_decision`、`hermod_resolve_canvas`、`hermod_revise_proposal`
+- 11 个工具：`hermod_advance_stage`、`hermod_check_cross_domain`、`hermod_generate_design_spec`、`hermod_generate_design`、`hermod_generate_board`、`hermod_generate_step`、`hermod_generate_enclosure`、`hermod_get_canvas`、`hermod_resolve_decision`、`hermod_resolve_canvas`、`hermod_revise_proposal`
 - 跨域一致性门禁（M19-A）：`cross_domain` 阶段在契约字段齐全后，对设计树的 `provides` / `interface` / `depends` 显式连接做确定性检查——端口方向、端口类型、电源轨电压（源 `voltageOut` 对目标 `voltageMin`/`voltageMax`，0.05 V 容差）、数据协议（特定端口与选型 `interfaces` 必须同时支持），并把契约 `powerBudget` 峰值电流与已绑定电源的最大 `currentMax` 对照。冲突生成 CCS 决策节点（`interfaces.<edgeId>`）与 `Critical` 热点，阻断阶段推进；无选型快照或缺少端口时只记录“未检查”，不猜测。检查不解析自然语言、不访问网络。
 - 固件引脚一致性（M19-A2）：`hermod.firmware.json` 新增可选 `mcuRef` 与 `pins[]{pin,net,function?}`；`firmware.check` 在声明 `pins[]` 时读取契约 `schematicPath`，调用 Thor 原理图导出的 `pins[]`，按 `mcuRef` 过滤 MCU 引脚并逐条比对网络。错误码 `FIRMWARE_MCU_MISSING`/`FIRMWARE_PIN_DUPLICATE`/`FIRMWARE_PIN_MISSING`/`FIRMWARE_PIN_NET_MISMATCH`/`FIRMWARE_SCHEMATIC_MISSING`/`FIRMWARE_SCHEMATIC_UNAVAILABLE`；结果带 `pinCheck{mcuRef,declared,matched,mismatched,missing,unused}`。只做确定性比对，不执行构建。
 - 模拟供应商报价（M19-B1）：`quotes.refresh` 对已绑定主选型调用 Mimir 的供应商适配器（当前为确定性模拟器），把报价写入 `DesignSelection.offers`，由既有 BOM 规则重算库存/MOQ/交期风险。支持 `normal`/`shortage`/`price-spike`/`long-lead`/`no-offer` 场景；适配器缺失返回 `CANVAS_QUOTES_UNAVAILABLE`，非法载荷或调用失败同样结构化返回且不写 revision。真实立创 API 适配器待凭证配置后替换，协议不变。
@@ -139,6 +139,16 @@ interface CanvasSnapshot {
 ## 包络感知板卡物化（M25-E）
 
 `generateBoard` 把编译后的 `mechanical.envelope` 传给 Thor；Thor 在存在包络时选择确定性网格，无包络时保持原单行布局。`contract.design.board` 在原有计数与 DRC 证据之外记录 `placement`、`columns`、`rows`、`fitsEnvelope` 与解析后的 `envelope`。无网格可容纳时，Heimdall 把执行器的 `BOARD_ENVELOPE_TOO_SMALL` 映射为 `CANVAS_BOARD_ENVELOPE_TOO_SMALL`，不改变 revision 与 `boardPath`。安装态验证：120 × 80 × 30 mm 需求生成 4 × 2 网格、板框 70.32 × 58.16 mm，DRC 0 error / 0 未连接，STEP 包围盒 70.32 × 58.16 × 1.52 mm；机械门禁按需求包络以 CadQuery 2.8.0 通过，画布推进到 `Proposed`。
+
+## 外壳物化（M25-F）
+
+`hermod_generate_enclosure` 与 `design.generate` 的 `artifact: "enclosure"` 要求 `contract.stepPath` 与已编译的机械包络。Heimdall 用真实板 STEP 与包络调用 Magni `generateEnclosure`；成功后写入 `contract.enclosure{path,interior,outer,envelope,wallThicknessMm,clearanceMm,floorThicknessMm,supportCount,supports,fitsEnvelope,bytes,generatedAt,tool,library_version}` 与 `contract.design.enclosure`，经 CAS 打回 `Draft` 并发出 `revised`。生成的 `interior` 写入 `contract.enclosure`，现有机械门禁的 `magni_geometry_check` 无需改动即可按生成的腔体做容纳检查。
+
+错误码：`CANVAS_ENCLOSURE_GENERATION_FAILED`（执行器失败）、`CANVAS_ENCLOSURE_ENVELOPE_TOO_SMALL`（外壳放不进需求包络）、`CANVAS_DESIGN_INCOMPLETE`（缺少 `stepPath` 或包络）、`CANVAS_DESIGN_UNAVAILABLE`（Magni 缺失）。均不改变 revision、不写外壳路径。
+
+workspace 新增固定产物 `enclosure`（源 `stepPath`，状态由 `design.enclosure` 派生）；存在 STEP 时提供 `generate-enclosure` 下一动作；`contract.enclosure` 字段提示现在归到该产物。画布 Inspector 的设计标签新增「生成外壳」（无 `stepPath` 时禁用），显示路径、壁厚、支撑数、包络适配与字节数。
+
+安装态验证：120 × 80 × 30 mm 包络内、70.32 × 58.16 × 1.52 mm 板 STEP 生成 45,592 B 开放顶外壳（2 mm 壁、4 支撑、腔体 78.32 × 66.16 × 8.52 mm），CadQuery 2.8.0 容纳检查通过，revision 2 `Draft`；30 × 20 × 10 mm 包络返回 `CANVAS_ENCLOSURE_ENVELOPE_TOO_SMALL` 与所需 82.32 × 70.16 × 10.52 mm。
 
 ## 跨域一致性检查（M19-A）
 
@@ -353,7 +363,7 @@ pnpm test
 pnpm build
 ```
 
-测试覆盖：状态机、契约写回、决策解答、接受/拒绝、重复门禁去重、下游预览、Mimir 推荐写回、事件发布、真实 `defineTool` 执行链路，以及制造包归一化/就绪检查/文件丢失、DFM 归一化/失败阻断、交付清单校验和、模拟板厂报价确定性/场景/非法输入、模拟下单与回执持久化、未就绪与适配器失败分支、升级后选型复核的保留/切换/暂缓/约束失败与 workspace 归属、批量复核、批量撤销、撤销切换、历史解析、跨画布对比与回放计划/应用/跳过原因/无操作/CAS、设计规格编译、原理图/PCB/STEP 生成、包络感知布局、过小包络映射、逐产物时间戳与 workspace 就绪度（223 个测试）。
+测试覆盖：状态机、契约写回、决策解答、接受/拒绝、重复门禁去重、下游预览、Mimir 推荐写回、事件发布、真实 `defineTool` 执行链路，以及制造包归一化/就绪检查/文件丢失、DFM 归一化/失败阻断、交付清单校验和、模拟板厂报价确定性/场景/非法输入、模拟下单与回执持久化、未就绪与适配器失败分支、升级后选型复核的保留/切换/暂缓/约束失败与 workspace 归属、批量复核、批量撤销、撤销切换、历史解析、跨画布对比与回放计划/应用/跳过原因/无操作/CAS、设计规格编译、原理图/PCB/STEP 生成、外壳生成 + 过小映射 + workspace 产物、包络感知布局、过小包络映射、逐产物时间戳与 workspace 就绪度（230 个测试）。
 
 ## 本地挂载到 DSH
 
@@ -380,7 +390,7 @@ npx @deepseek-ai/dsh@0.2.2-rc.5 --patch /tmp/hermod.cordis.yml --profile web --n
 - `src/cross-domain.ts` — 跨域一致性纯函数、错误码与 CCS 选项
 - `src/selection-review.ts` — 升级后选型复核的确定性字段、选项与证据
 - `src/design-spec.ts` — 需求到设计规格编译器
-- `src/tools.ts` — 10 个工具与模型可见渲染
+- `src/tools.ts` — 11 个工具与模型可见渲染
 - `src/events.ts` — `hermod/canvas-event` 契约
 - `src/config.ts` — Schemastery 配置
 - `tests/` — 状态机、门禁、CCS 集成、真实 `defineTool` 执行链路

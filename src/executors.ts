@@ -243,6 +243,21 @@ export interface MechanicalServiceLike {
     },
     signal: AbortSignal,
   ): Promise<unknown>
+  /** Optional: build a CadQuery enclosure shell around a board STEP. */
+  generateEnclosure?(
+    request: {
+      envelope: { min: number[]; max: number[] }
+      boardStepPath: string
+      outputPath?: string
+      wallThicknessMm?: number
+      clearanceMm?: number
+      floorThicknessMm?: number
+      supportDiameterMm?: number
+      supportHeightMm?: number
+      supportInsetMm?: number
+    },
+    signal: AbortSignal,
+  ): Promise<unknown>
   /** Optional: project a STEP model to a hidden-line SVG mechanical drawing. */
   exportDrawing?(
     request: {

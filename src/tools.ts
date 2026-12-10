@@ -37,6 +37,7 @@ import type { CanvasStore } from './canvas.js'
 import type {
   CanvasBoardOutcome,
   CanvasDesignOutcome,
+  CanvasEnclosureOutcome,
   CanvasStepOutcome,
 } from './canvas-service.js'
 
@@ -75,6 +76,11 @@ export interface HeimdallToolDeps {
     canvasId: string,
     input: { outputPath?: string; expectedRevision?: number },
   ) => Promise<CanvasStepOutcome>
+  /** Canvas-service enclosure generation; absent in pure unit tests. */
+  generateEnclosure?: (
+    canvasId: string,
+    input: { outputPath?: string; expectedRevision?: number },
+  ) => Promise<CanvasEnclosureOutcome>
 }
 
 /** @deprecated Use HeimdallToolDeps. */
@@ -820,6 +826,83 @@ export function createGenerateStepTool(deps: HeimdallToolDeps): ToolDefinition {
         revision: outcome.snapshot.revision,
         state: outcome.snapshot.state,
         stepPath: outcome.stepPath,
+        specVersion: outcome.spec.version,
+        generation: outcome.generation as unknown as Record<string, JsonValue>,
+      }
+    },
+  })
+}
+
+export function createGenerateEnclosureTool(deps: HeimdallToolDeps): ToolDefinition {
+  return defineTool({
+    name: 'hermod_generate_enclosure',
+    description:
+      'Generate a real CadQuery enclosure shell around the board STEP, inside the requirement mechanical envelope. Writes contract.enclosure (interior/outer/wall thickness/supports) and contract.design.enclosure, reopens Draft, and leaves the interior box ready for the existing mechanical gate. Requires contract.stepPath and a mechanical envelope; a missing step returns CANVAS_DESIGN_INCOMPLETE, a too-small envelope returns CANVAS_ENCLOSURE_ENVELOPE_TOO_SMALL, and missing Magni returns CANVAS_DESIGN_UNAVAILABLE instead of a fabricated shell.',
+    parameters: {
+      canvasId: {
+        type: 'string',
+        required: true,
+        description: 'Canvas whose contract already carries stepPath and an envelope.',
+      },
+      outputPath: {
+        type: 'string',
+        description:
+          'Optional .step path; defaults to $DSH_HOME/hermod-designs/<canvas>/enclosure.step.',
+      },
+      expectedRevision: {
+        type: 'integer',
+        description: 'Optional revision CAS for the contract write.',
+      },
+    },
+    output: {
+      schema: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          passed: { type: 'boolean', required: true },
+          canvasId: { type: 'string', required: true },
+          revision: { type: 'integer', required: true },
+          state: { type: 'string', required: true },
+          enclosurePath: { type: 'string', required: true },
+          interior: { type: 'object', required: true, additionalProperties: true },
+          specVersion: { type: 'string', required: true },
+          generation: { type: 'object', required: true, additionalProperties: true },
+        },
+      },
+      render: (_args, value) => {
+        const result = value as {
+          passed: boolean
+          enclosurePath: string
+          revision: number
+        }
+        return [
+          {
+            type: 'text',
+            text: `${result.passed ? 'PASS' : 'FAIL'} enclosure generation: ${result.enclosurePath} (canvas rev ${result.revision}).`,
+          },
+        ]
+      },
+    },
+    async execute(args) {
+      if (deps.generateEnclosure === undefined) {
+        throw new CanvasError(
+          'CANVAS_DESIGN_UNAVAILABLE',
+          'Enclosure generation is not wired; mount Magni and Heimdall\'s canvas service.',
+        )
+      }
+      const outcome = await deps.generateEnclosure(args.canvasId, {
+        ...(args.outputPath === undefined ? {} : { outputPath: args.outputPath }),
+        ...(args.expectedRevision === undefined
+          ? {}
+          : { expectedRevision: args.expectedRevision }),
+      })
+      return {
+        passed: outcome.generation.passed,
+        canvasId: outcome.snapshot.id,
+        revision: outcome.snapshot.revision,
+        state: outcome.snapshot.state,
+        enclosurePath: outcome.enclosurePath,
+        interior: outcome.interior,
         specVersion: outcome.spec.version,
         generation: outcome.generation as unknown as Record<string, JsonValue>,
       }

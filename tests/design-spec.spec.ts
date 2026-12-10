@@ -11,12 +11,14 @@ import {
   createGenerateBoardTool,
   createGenerateDesignSpecTool,
   createGenerateDesignTool,
+  createGenerateEnclosureTool,
   createGenerateStepTool,
 } from '../src/tools.js'
 import type { HeimdallToolDeps } from '../src/tools.js'
 import type {
   CanvasBoardOutcome,
   CanvasDesignOutcome,
+  CanvasEnclosureOutcome,
   CanvasStepOutcome,
 } from '../src/canvas-service.js'
 import type { Config } from '../src/config.js'
@@ -344,6 +346,69 @@ describe('requirement-to-design spec', () => {
       specVersion: DESIGN_SPEC_VERSION,
       generation: { passed: true },
     })
+  })
+
+  it('executes enclosure generation through the model tool', async () => {
+    const spec = buildDesignSpec(ENVIRONMENT_NODE)
+    const seen: { canvasId: string; outputPath?: string }[] = []
+    const deps: HeimdallToolDeps = {
+      ...toolDeps(ENVIRONMENT_NODE),
+      generateEnclosure: async (canvasId, input) => {
+        seen.push({
+          canvasId,
+          ...(input.outputPath === undefined ? {} : { outputPath: input.outputPath }),
+        })
+        return {
+          snapshot: { id: canvasId, revision: 13, state: 'Draft' },
+          spec,
+          generation: {
+            executor: 'magni',
+            check: 'geometry',
+            tool: 'magni_generate_enclosure',
+            passed: true,
+            library_version: 'hermod-magni-generate-enclosure@0.1.0',
+            errors: [],
+            evidence: [{ kind: 'enclosure', detail: 'open-top shell' }],
+            details: { enclosurePath: '/tmp/enclosure.step', bytes: 45592 },
+          },
+          enclosurePath: '/tmp/enclosure.step',
+          interior: { min: [-39.16, -33.08, -3], max: [39.16, 33.08, 5.52] },
+        } as unknown as CanvasEnclosureOutcome
+      },
+    }
+    const tool = createGenerateEnclosureTool(deps)
+    const result = (await tool.execute(
+      { canvasId: 'canvas-1', outputPath: '/tmp/requested-enclosure.step' },
+      exec(),
+    )) as {
+      passed: boolean
+      canvasId: string
+      revision: number
+      enclosurePath: string
+      interior: Record<string, unknown>
+      specVersion: string
+      generation: { passed: boolean }
+    }
+
+    expect(seen).toEqual([
+      { canvasId: 'canvas-1', outputPath: '/tmp/requested-enclosure.step' },
+    ])
+    expect(result).toMatchObject({
+      passed: true,
+      canvasId: 'canvas-1',
+      revision: 13,
+      enclosurePath: '/tmp/enclosure.step',
+      interior: { min: [-39.16, -33.08, -3], max: [39.16, 33.08, 5.52] },
+      specVersion: DESIGN_SPEC_VERSION,
+      generation: { passed: true },
+    })
+  })
+
+  it('reports enclosure generation as unavailable without a canvas service', async () => {
+    const tool = createGenerateEnclosureTool(toolDeps(ENVIRONMENT_NODE))
+    await expect(
+      tool.execute({ canvasId: 'canvas-1' }, exec()),
+    ).rejects.toMatchObject({ code: 'CANVAS_DESIGN_UNAVAILABLE' })
   })
 
   it('reports STEP generation as unavailable without a canvas service', async () => {

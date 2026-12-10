@@ -982,6 +982,16 @@ export interface CanvasStepOutcome {
   stepPath: string
 }
 
+/** Requirement -> board STEP -> real CadQuery enclosure STEP within the envelope. */
+export interface CanvasEnclosureOutcome {
+  snapshot: CanvasSnapshot
+  spec: DesignSpec
+  generation: ReturnType<typeof normalizeExecutorResult>
+  enclosurePath: string
+  /** `{min, max}` cavity written to `contract.enclosure.interior`. */
+  interior: Record<string, JsonValue>
+}
+
 /** PlatformIO build configuration supplied by the contract or the caller. */
 export interface FirmwareBuildConfig {
   projectDir?: string
@@ -1012,6 +1022,15 @@ export type CanvasGenerateBoardRunner = (
 
 export type CanvasExportStepRunner = (
   request: { projectPath: string; outputPath?: string },
+  signal: AbortSignal,
+) => Promise<unknown>
+
+export type CanvasGenerateEnclosureRunner = (
+  request: {
+    envelope: { min: number[]; max: number[] }
+    boardStepPath: string
+    outputPath?: string
+  },
   signal: AbortSignal,
 ) => Promise<unknown>
 
@@ -1073,6 +1092,12 @@ export interface CanvasService {
     input?: { outputPath?: string; expectedRevision?: number },
     signal?: AbortSignal,
   ): Promise<CanvasStepOutcome>
+  /** Generate a CadQuery enclosure around the board STEP and reopen Draft. */
+  generateEnclosure(
+    canvasId: string,
+    input?: { outputPath?: string; expectedRevision?: number },
+    signal?: AbortSignal,
+  ): Promise<CanvasEnclosureOutcome>
   /** Build a local-only diagnostic bundle; never mutates the canvas. */
   diagnostics(canvasId: string): CanvasDiagnosticsOutcome
   /** Read-only knowledge flywheel metrics; never mutates the canvas. */
@@ -1379,6 +1404,8 @@ export interface CanvasServiceOptions {
   runGenerateBoard?: CanvasGenerateBoardRunner
   /** STEP exporter; absent when Thor does not expose exportStep. */
   runExportStep?: CanvasExportStepRunner
+  /** Enclosure generator; absent when Magni does not expose generateEnclosure. */
+  runGenerateEnclosure?: CanvasGenerateEnclosureRunner
   /** Drawing runner; absent in contexts without Thor/Magni wiring. */
   runDrawing?: CanvasDrawingRunner
   /** Candidate runner; absent when Mimir is not mounted. */
@@ -1426,6 +1453,7 @@ export class HermodCanvasService implements CanvasService {
   readonly #runGenerateSchematic: CanvasGenerateSchematicRunner | undefined
   readonly #runGenerateBoard: CanvasGenerateBoardRunner | undefined
   readonly #runExportStep: CanvasExportStepRunner | undefined
+  readonly #runGenerateEnclosure: CanvasGenerateEnclosureRunner | undefined
   readonly #runDrawing: CanvasDrawingRunner | undefined
   readonly #runCandidates: CanvasCandidateRunner | undefined
   readonly #runQuotes: CanvasQuoteRunner | undefined
@@ -1452,6 +1480,7 @@ export class HermodCanvasService implements CanvasService {
     this.#runGenerateSchematic = options.runGenerateSchematic
     this.#runGenerateBoard = options.runGenerateBoard
     this.#runExportStep = options.runExportStep
+    this.#runGenerateEnclosure = options.runGenerateEnclosure
     this.#runDrawing = options.runDrawing
     this.#runCandidates = options.runCandidates
     this.#runQuotes = options.runQuotes
@@ -2050,6 +2079,141 @@ export class HermodCanvasService implements CanvasService {
     )
     this.#emit('revised', `设计 STEP 已生成：${resolved}`, snapshot)
     return { snapshot, spec, generation, stepPath: resolved }
+  }
+
+  async generateEnclosure(
+    canvasId: string,
+    input: { outputPath?: string; expectedRevision?: number } = {},
+    signal?: AbortSignal,
+  ): Promise<CanvasEnclosureOutcome> {
+    const canvas = this.#store.get(canvasId)
+    const spec = buildDesignSpec(canvas.contract)
+    const stepPath = canvas.contract.stepPath
+    if (typeof stepPath !== 'string' || stepPath.trim() === '') {
+      throw new CanvasError(
+        'CANVAS_DESIGN_INCOMPLETE',
+        'contract.stepPath is empty; export the board STEP before generating an enclosure.',
+      )
+    }
+    const envelope = spec.mechanical.envelope
+    if (envelope === null) {
+      throw new CanvasError(
+        'CANVAS_DESIGN_INCOMPLETE',
+        'The requirement has no mechanical envelope; add enclosure dimensions before generating an enclosure.',
+      )
+    }
+    if (this.#runGenerateEnclosure === undefined) {
+      throw new CanvasError(
+        'CANVAS_DESIGN_UNAVAILABLE',
+        'hermodMechanical.generateEnclosure is not available (Magni missing or too old).',
+      )
+    }
+    const safeCanvasId = canvasId.replace(/[^A-Za-z0-9_-]+/g, '_')
+    const outputPath =
+      input.outputPath ?? join(this.#designRoot, safeCanvasId, 'enclosure.step')
+
+    let raw: unknown
+    try {
+      raw = await this.#runGenerateEnclosure(
+        {
+          envelope: { min: [...envelope.min], max: [...envelope.max] },
+          boardStepPath: stepPath,
+          outputPath,
+        },
+        signal ?? new AbortController().signal,
+      )
+    } catch (error) {
+      throw new CanvasError(
+        'CANVAS_ENCLOSURE_GENERATION_FAILED',
+        error instanceof Error ? error.message : String(error),
+      )
+    }
+
+    let generation: ReturnType<typeof normalizeExecutorResult>
+    try {
+      generation = normalizeExecutorResult(
+        { executor: 'magni', check: 'geometry', required: true, level: 'Critical' },
+        raw,
+      )
+    } catch (error) {
+      throw new CanvasError(
+        'CANVAS_ENCLOSURE_GENERATION_FAILED',
+        error instanceof Error ? error.message : String(error),
+      )
+    }
+    if (!generation.passed) {
+      const envelopeError = generation.errors.find(
+        (error) => error.code === 'ENCLOSURE_ENVELOPE_TOO_SMALL',
+      )
+      if (envelopeError !== undefined) {
+        throw new CanvasError(
+          'CANVAS_ENCLOSURE_ENVELOPE_TOO_SMALL',
+          envelopeError.message,
+        )
+      }
+      throw new CanvasError(
+        'CANVAS_ENCLOSURE_GENERATION_FAILED',
+        generation.errors.map((error) => `${error.code}: ${error.message}`).join('; ') ||
+          'Enclosure generation failed.',
+      )
+    }
+
+    const interior = generation.details.interior
+    if (!isJsonObject(interior)) {
+      throw new CanvasError(
+        'CANVAS_ENCLOSURE_GENERATION_FAILED',
+        'The enclosure executor reported no interior box; refusing to write an invalid gate input.',
+      )
+    }
+    const resolved =
+      typeof generation.details.enclosurePath === 'string'
+        ? generation.details.enclosurePath
+        : outputPath
+    const generatedAt = new Date().toISOString()
+    const enclosure = {
+      path: resolved,
+      interior,
+      outer: generation.details.outer ?? null,
+      envelope: generation.details.envelope ?? null,
+      wallThicknessMm: generation.details.wallThicknessMm ?? null,
+      clearanceMm: generation.details.clearanceMm ?? null,
+      floorThicknessMm: generation.details.floorThicknessMm ?? null,
+      supportCount: generation.details.supportCount ?? null,
+      supports: generation.details.supports ?? [],
+      fitsEnvelope: generation.details.fitsEnvelope === true,
+      bytes:
+        typeof generation.details.bytes === 'number' ? generation.details.bytes : null,
+      generatedAt,
+      tool: generation.tool,
+      library_version: generation.library_version,
+    }
+    const snapshot = this.#store.setContract(
+      canvasId,
+      {
+        enclosure,
+        design: {
+          version: spec.version,
+          generatedAt,
+          enclosure: {
+            path: resolved,
+            interior,
+            outer: enclosure.outer,
+            wallThicknessMm: enclosure.wallThicknessMm,
+            clearanceMm: enclosure.clearanceMm,
+            floorThicknessMm: enclosure.floorThicknessMm,
+            supportCount: enclosure.supportCount,
+            fitsEnvelope: enclosure.fitsEnvelope,
+            bytes: enclosure.bytes,
+            generatedAt,
+            tool: generation.tool,
+            library_version: generation.library_version,
+          },
+        },
+      },
+      input.expectedRevision,
+    )
+    this.#emit('revised', `设计外壳已生成：${resolved}`, snapshot)
+    return { snapshot, spec, generation, enclosurePath: resolved, interior }
   }
 
   sync(): void {
@@ -4605,10 +4769,15 @@ export async function dispatchCanvas(
           typeof input.artifact === 'string' && input.artifact.trim() !== ''
             ? input.artifact
             : 'schematic'
-        if (artifact !== 'schematic' && artifact !== 'board' && artifact !== 'step') {
+        if (
+          artifact !== 'schematic' &&
+          artifact !== 'board' &&
+          artifact !== 'step' &&
+          artifact !== 'enclosure'
+        ) {
           throw new CanvasError(
             'CANVAS_INVALID_INPUT',
-            'artifact must be "schematic", "board" or "step".',
+            'artifact must be "schematic", "board", "step" or "enclosure".',
           )
         }
         const value =
@@ -4616,7 +4785,9 @@ export async function dispatchCanvas(
             ? await service.generateBoard(readString(input, 'canvasId'), request)
             : artifact === 'step'
               ? await service.generateStep(readString(input, 'canvasId'), request)
-              : await service.generateDesign(readString(input, 'canvasId'), request)
+              : artifact === 'enclosure'
+                ? await service.generateEnclosure(readString(input, 'canvasId'), request)
+                : await service.generateDesign(readString(input, 'canvasId'), request)
         return { ok: true, value: value as unknown as JsonValue }
       }
       case 'diagnostics':
