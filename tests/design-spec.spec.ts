@@ -12,6 +12,7 @@ import {
   createGenerateDesignSpecTool,
   createGenerateDesignTool,
   createGenerateEnclosureTool,
+  createGenerateFirmwareTool,
   createGenerateStepTool,
 } from '../src/tools.js'
 import type { HeimdallToolDeps } from '../src/tools.js'
@@ -19,6 +20,7 @@ import type {
   CanvasBoardOutcome,
   CanvasDesignOutcome,
   CanvasEnclosureOutcome,
+  CanvasFirmwareGenerateOutcome,
   CanvasStepOutcome,
 } from '../src/canvas-service.js'
 import type { Config } from '../src/config.js'
@@ -103,6 +105,23 @@ describe('requirement-to-design spec', () => {
       'bom',
     ])
     expect(spec.artifacts.every((artifact) => artifact.status === 'planned')).toBe(true)
+  })
+
+  it('detects native firmware targets for host builds', () => {
+    const spec = buildDesignSpec({
+      requirement: {
+        name: 'Host Firmware',
+        useCase: 'Native firmware build on the host for CI verification.',
+        form: '120x80x30 mm enclosure',
+        power: 'USB 5 V',
+        interfaces: 'I2C',
+      },
+    })
+    expect(spec.firmware).toMatchObject({
+      target: 'native',
+      language: 'c',
+      entry: 'src/main.c',
+    })
   })
 
   it('is deterministic for the same requirement', () => {
@@ -402,6 +421,88 @@ describe('requirement-to-design spec', () => {
       specVersion: DESIGN_SPEC_VERSION,
       generation: { passed: true },
     })
+  })
+
+  it('executes firmware generation through the model tool', async () => {
+    const spec = buildDesignSpec(ENVIRONMENT_NODE)
+    const seen: { canvasId: string; outputPath?: string }[] = []
+    const deps: HeimdallToolDeps = {
+      ...toolDeps(ENVIRONMENT_NODE),
+      generateFirmware: async (canvasId, input) => {
+        seen.push({
+          canvasId,
+          ...(input.outputPath === undefined ? {} : { outputPath: input.outputPath }),
+        })
+        return {
+          snapshot: { id: canvasId, revision: 15, state: 'Draft' },
+          spec,
+          generation: {
+            executor: 'brokkr',
+            check: 'firmware',
+            tool: 'brokkr_generate_firmware',
+            passed: true,
+            library_version: 'hermod-brokkr-generate-firmware@0.1.0',
+            errors: [],
+            evidence: [{ kind: 'files', detail: '4 files' }],
+            details: {
+              outputDir: '/tmp/firmware',
+              environment: 'esp32s3',
+              target: 'esp32s3',
+              entry: 'src/main.c',
+            },
+          },
+          report: {
+            passed: true,
+            library_version: 'hermod-firmware-check@0.2.0',
+            errors: [],
+            evidence: [],
+            manifest: {
+              language: 'c',
+              target: 'esp32s3',
+              entry: 'src/main.c',
+              sources: ['src/main.c'],
+            },
+            checkedAt: '2026-12-10T05:00:00.000Z',
+          },
+          firmwarePath: '/tmp/firmware',
+        } as unknown as CanvasFirmwareGenerateOutcome
+      },
+    }
+    const tool = createGenerateFirmwareTool(deps)
+    const result = (await tool.execute(
+      { canvasId: 'canvas-1', outputPath: '/tmp/requested-firmware' },
+      exec(),
+    )) as {
+      passed: boolean
+      canvasId: string
+      revision: number
+      firmwarePath: string
+      target: string
+      entry: string
+      specVersion: string
+      generation: { passed: boolean }
+    }
+
+    expect(seen).toEqual([
+      { canvasId: 'canvas-1', outputPath: '/tmp/requested-firmware' },
+    ])
+    expect(result).toMatchObject({
+      passed: true,
+      canvasId: 'canvas-1',
+      revision: 15,
+      firmwarePath: '/tmp/firmware',
+      target: 'esp32s3',
+      entry: 'src/main.c',
+      specVersion: DESIGN_SPEC_VERSION,
+      generation: { passed: true },
+    })
+  })
+
+  it('reports firmware generation as unavailable without a canvas service', async () => {
+    const tool = createGenerateFirmwareTool(toolDeps(ENVIRONMENT_NODE))
+    await expect(
+      tool.execute({ canvasId: 'canvas-1' }, exec()),
+    ).rejects.toMatchObject({ code: 'CANVAS_FIRMWARE_UNAVAILABLE' })
   })
 
   it('reports enclosure generation as unavailable without a canvas service', async () => {

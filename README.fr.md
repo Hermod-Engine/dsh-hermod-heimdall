@@ -14,10 +14,10 @@ Plugin d'orchestration et de portes de validation de Hermod : il maintient la ma
 
 *Draft → Proposed → Accepted / Rejected, preuves de porte déterministes et persistance JSON/SQLite sûre en révision.*
 
-## État actuel (Jalon 25-F : matérialisation du boîtier généré)
+## État actuel (Jalon 25-G : matérialisation du micrologiciel généré)
 
 - Squelette de plugin DSH/Cordis : `name = 'hermod-heimdall'`, `inject = ['tools']`
-- 11 outils : `hermod_advance_stage`, `hermod_check_cross_domain`, `hermod_generate_design_spec`, `hermod_generate_design`, `hermod_generate_board`, `hermod_generate_step`, `hermod_generate_enclosure`, `hermod_get_canvas`, `hermod_resolve_decision`, `hermod_resolve_canvas`, `hermod_revise_proposal`
+- 12 outils : `hermod_advance_stage`, `hermod_check_cross_domain`, `hermod_generate_design_spec`, `hermod_generate_design`, `hermod_generate_board`, `hermod_generate_step`, `hermod_generate_enclosure`, `hermod_generate_firmware`, `hermod_get_canvas`, `hermod_resolve_decision`, `hermod_resolve_canvas`, `hermod_revise_proposal`
 - Porte de validation de cohérence inter-domaines (M19-A) : une fois les champs du contrat complets, l'étape `cross_domain` effectue des contrôles déterministes sur les connexions explicites `provides` / `interface` / `depends` de l'arbre de conception — direction du port, type de port, tension du rail d'alimentation (source `voltageOut` face à `voltageMin`/`voltageMax` de la cible, tolérance 0,05 V), protocole de données (les ports spécifiques et les `interfaces` de la sélection doivent tous deux le prendre en charge) — et compare le courant de crête du `powerBudget` du contrat au plus grand `currentMax` des alimentations liées. Les conflits génèrent des nœuds de décision CCS (`interfaces.<edgeId>`) et des points de risque `Critical` et bloquent l'avancement de l'étape ; en l'absence d'instantané de sélection ou de ports, seul « non vérifié » est enregistré, sans jamais deviner. La vérification n'analyse pas le langage naturel et n'accède pas au réseau.
 - Cohérence des broches du micrologiciel (M19-A2) : `hermod.firmware.json` accepte `mcuRef` et `pins[]{pin,net,function?}` optionnels ; lorsque `pins[]` est déclaré, `firmware.check` lit le `schematicPath` du contrat, appelle les `pins[]` exportés du schéma par Thor, filtre les broches du MCU selon `mcuRef` et compare les nets une à une. Codes d'erreur `FIRMWARE_MCU_MISSING`/`FIRMWARE_PIN_DUPLICATE`/`FIRMWARE_PIN_MISSING`/`FIRMWARE_PIN_NET_MISMATCH`/`FIRMWARE_SCHEMATIC_MISSING`/`FIRMWARE_SCHEMATIC_UNAVAILABLE` ; le résultat porte `pinCheck{mcuRef,declared,matched,mismatched,missing,unused}`. Comparaison déterministe uniquement, aucune compilation n'est exécutée.
 - Devis fournisseurs simulés (M19-B1) : `quotes.refresh` appelle l'adaptateur fournisseur de Mimir (actuellement un simulateur déterministe) pour les sélections principales liées, écrit les devis dans `DesignSelection.offers`, et les règles BOM existantes recalculent les risques de stock/MOQ/délai. Prend en charge les scénarios `normal`/`shortage`/`price-spike`/`long-lead`/`no-offer` ; un adaptateur absent renvoie `CANVAS_QUOTES_UNAVAILABLE`, et une charge utile invalide ou un échec d'appel renvoie également une erreur structurée sans écrire de révision. L'adaptateur de l'API LCSC en temps réel le remplacera une fois les identifiants configurés ; le protocole reste inchangé.
@@ -149,6 +149,20 @@ Codes d'erreur : `CANVAS_ENCLOSURE_GENERATION_FAILED` (échec de l'exécuteur), 
 Le workspace ajoute l'artefact fixe `enclosure` (source `stepPath`, statut dérivé de `design.enclosure`), une action suivante `generate-enclosure` lorsqu'un STEP existe, et les indices de champ `contract.enclosure` pointent désormais vers cet artefact. L'onglet design de l'Inspector expose 「生成外壳」 (désactivé sans `stepPath`) et affiche le chemin, l'épaisseur, le nombre de supports, l'adaptation à l'enveloppe et le nombre d'octets.
 
 Vérification en état installé : un STEP de carte 70,32 × 58,16 × 1,52 mm dans une enveloppe 120 × 80 × 30 mm a généré une coque ouverte de 45 592 B (parois 2 mm, 4 supports, cavité 78,32 × 66,16 × 8,52 mm), la contenance CadQuery 2.8.0 a passé, révision 2 `Draft` ; une enveloppe 30 × 20 × 10 mm a renvoyé `CANVAS_ENCLOSURE_ENVELOPE_TOO_SMALL` avec les 82,32 × 70,16 × 10,52 mm requis.
+
+## Matérialisation du micrologiciel (M25-G)
+
+`hermod_generate_firmware` et `design.generate` avec `artifact: "firmware"` compilent l'exigence, rejettent les lacunes obligatoires et appellent Brokkr `generateFirmware` avec `$DSH_HOME/hermod-designs/<canvas>/firmware`. Brokkr écrit le projet PlatformIO et le manifeste ; Heimdall exécute immédiatement `checkFirmwareProject`, applique la vérification des broches du schéma lorsque le manifeste déclare `pins[]`, et seul un rapport réussi écrit :
+
+- `contract.firmwarePath` (répertoire du projet) ;
+- `contract.firmwareCheck` (rapport du manifeste) ;
+- `contract.firmwareBuild{projectDir, environment}` pour l'action de build Brokkr existante ;
+- `contract.design.firmware{path,generatedAt,tool,library_version,target,language,entry,environment,files,bytes,pinCount,languageAdjusted}` ;
+- `firmwareBuildResult: null` pour effacer un build obsolète.
+
+Le canevas rouvre `Draft` via CAS et émet `revised`. Erreurs : `CANVAS_FIRMWARE_UNAVAILABLE` (Brokkr absent) et `CANVAS_FIRMWARE_GENERATION_FAILED` (cible/langage non pris en charge, échec du manifeste), sans changer la révision. L'artefact firmware du workspace passe `ready` depuis `firmwareCheck`, l'action suivante entre dans le flux build/check existant, et une action `generate-firmware` apparaît après matérialisation du design. La spécification reconnaît aussi les cibles `native` / `host build` / `simulator` pour les builds CI hors ligne.
+
+Vérification en état installé : une exigence native a généré un projet de 579 B (4 fichiers), la vérification du manifeste a passé, un vrai `pio run` a produit `.pio/build/native/program` 33 432 B en 474 ms, l'artefact firmware du workspace était `ready`, révision 2 `Draft`.
 
 ## Vérification de cohérence inter-domaines (M19-A)
 
@@ -363,7 +377,7 @@ pnpm test
 pnpm build
 ```
 
-Couverture des tests : machine à états, réécriture de contrat, réponse aux décisions, acceptation/rejet, déduplication des portes répétées, aperçu en aval, réécriture des recommandations Mimir, publication d'événements, chaîne d'exécution réelle de `defineTool`, ainsi que normalisation/préparation/perte de fichier du paquet de fabrication, normalisation DFM/blocage sur échec, sommes de contrôle du manifeste de livraison, déterminisme/scénarios/entrées invalides des devis d'usine simulée, commande simulée et persistance du reçu, branches non prêt et échec d'adaptateur, revue de sélection après amélioration (conservation/changement/report/échec de contrainte et rattachement workspace), revues en lot, annulation en lot, annulation de changement, analyse d'historique, comparaison inter-canevas et plan/application/raisons d'ignorance/no-op/CAS du rejeu, compilation de spécification, génération schéma/PCB/STEP, génération de boîtier + mapping trop petit + artefact workspace, placement selon l’enveloppe, mapping d’enveloppe trop petite, horodatages par artefact et préparation du workspace (230 tests).
+Couverture des tests : machine à états, réécriture de contrat, réponse aux décisions, acceptation/rejet, déduplication des portes répétées, aperçu en aval, réécriture des recommandations Mimir, publication d'événements, chaîne d'exécution réelle de `defineTool`, ainsi que normalisation/préparation/perte de fichier du paquet de fabrication, normalisation DFM/blocage sur échec, sommes de contrôle du manifeste de livraison, déterminisme/scénarios/entrées invalides des devis d'usine simulée, commande simulée et persistance du reçu, branches non prêt et échec d'adaptateur, revue de sélection après amélioration (conservation/changement/report/échec de contrainte et rattachement workspace), revues en lot, annulation en lot, annulation de changement, analyse d'historique, comparaison inter-canevas et plan/application/raisons d'ignorance/no-op/CAS du rejeu, compilation de spécification, génération schéma/PCB/STEP, génération de boîtier + mapping trop petit + artefact workspace, génération de projet firmware + manifeste/build + cible native + mapping d'échec, placement selon l’enveloppe, mapping d’enveloppe trop petite, horodatages par artefact et préparation du workspace (237 tests).
 
 ## Montage local dans DSH
 
@@ -390,7 +404,7 @@ npx @deepseek-ai/dsh@0.2.2-rc.5 --patch /tmp/hermod.cordis.yml --profile web --n
 - `src/cross-domain.ts` — fonctions pures de cohérence inter-domaines, codes d'erreur et options CCS
 - `src/selection-review.ts` — champs, options et preuves déterministes de la revue de sélection après amélioration
 - `src/design-spec.ts` — compilateur exigence → spécification de conception
-- `src/tools.ts` — les 11 outils et le rendu visible par le modèle
+- `src/tools.ts` — les 12 outils et le rendu visible par le modèle
 - `src/events.ts` — contrat `hermod/canvas-event`
 - `src/config.ts` — configuration Schemastery
 - `tests/` — machine à états, portes, intégration CCS, chaîne d'exécution réelle de `defineTool`

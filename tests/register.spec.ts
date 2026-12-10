@@ -71,6 +71,7 @@ describe('heimdall plugin registration', () => {
       'hermod_generate_design',
       'hermod_generate_design_spec',
       'hermod_generate_enclosure',
+      'hermod_generate_firmware',
       'hermod_generate_step',
       'hermod_get_canvas',
       'hermod_resolve_canvas',

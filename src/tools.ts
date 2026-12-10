@@ -38,6 +38,7 @@ import type {
   CanvasBoardOutcome,
   CanvasDesignOutcome,
   CanvasEnclosureOutcome,
+  CanvasFirmwareGenerateOutcome,
   CanvasStepOutcome,
 } from './canvas-service.js'
 
@@ -81,6 +82,11 @@ export interface HeimdallToolDeps {
     canvasId: string,
     input: { outputPath?: string; expectedRevision?: number },
   ) => Promise<CanvasEnclosureOutcome>
+  /** Canvas-service firmware project generation; absent in pure unit tests. */
+  generateFirmware?: (
+    canvasId: string,
+    input: { outputPath?: string; expectedRevision?: number },
+  ) => Promise<CanvasFirmwareGenerateOutcome>
 }
 
 /** @deprecated Use HeimdallToolDeps. */
@@ -904,6 +910,92 @@ export function createGenerateEnclosureTool(deps: HeimdallToolDeps): ToolDefinit
         enclosurePath: outcome.enclosurePath,
         interior: outcome.interior,
         specVersion: outcome.spec.version,
+        generation: outcome.generation as unknown as Record<string, JsonValue>,
+      }
+    },
+  })
+}
+
+export function createGenerateFirmwareTool(deps: HeimdallToolDeps): ToolDefinition {
+  return defineTool({
+    name: 'hermod_generate_firmware',
+    description:
+      'Generate a real PlatformIO firmware project from the design spec (platformio.ini, entry source, hermod.firmware.json), write firmwarePath/firmwareCheck/firmwareBuild back to the canvas as Draft, and leave it ready for the existing Brokkr build gate. Requires a complete design spec; missing Brokkr returns CANVAS_FIRMWARE_UNAVAILABLE and unsupported targets/languages return CANVAS_FIRMWARE_GENERATION_FAILED instead of fabricated files.',
+    parameters: {
+      canvasId: {
+        type: 'string',
+        required: true,
+        description: 'Canvas whose requirement compiles to a complete design spec.',
+      },
+      outputPath: {
+        type: 'string',
+        description:
+          'Optional project directory; defaults to $DSH_HOME/hermod-designs/<canvas>/firmware.',
+      },
+      expectedRevision: {
+        type: 'integer',
+        description: 'Optional revision CAS for the contract write.',
+      },
+    },
+    output: {
+      schema: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          passed: { type: 'boolean', required: true },
+          canvasId: { type: 'string', required: true },
+          revision: { type: 'integer', required: true },
+          state: { type: 'string', required: true },
+          firmwarePath: { type: 'string', required: true },
+          environment: { type: 'string' },
+          target: { type: 'string' },
+          entry: { type: 'string' },
+          specVersion: { type: 'string', required: true },
+          report: { type: 'object', required: true, additionalProperties: true },
+          generation: { type: 'object', required: true, additionalProperties: true },
+        },
+      },
+      render: (_args, value) => {
+        const result = value as {
+          passed: boolean
+          firmwarePath: string
+          revision: number
+        }
+        return [
+          {
+            type: 'text',
+            text: `${result.passed ? 'PASS' : 'FAIL'} firmware generation: ${result.firmwarePath} (canvas rev ${result.revision}).`,
+          },
+        ]
+      },
+    },
+    async execute(args) {
+      if (deps.generateFirmware === undefined) {
+        throw new CanvasError(
+          'CANVAS_FIRMWARE_UNAVAILABLE',
+          'Firmware generation is not wired; mount Brokkr and Heimdall\'s canvas service.',
+        )
+      }
+      const outcome = await deps.generateFirmware(args.canvasId, {
+        ...(args.outputPath === undefined ? {} : { outputPath: args.outputPath }),
+        ...(args.expectedRevision === undefined
+          ? {}
+          : { expectedRevision: args.expectedRevision }),
+      })
+      return {
+        passed: outcome.generation.passed && outcome.report.passed,
+        canvasId: outcome.snapshot.id,
+        revision: outcome.snapshot.revision,
+        state: outcome.snapshot.state,
+        firmwarePath: outcome.firmwarePath,
+        ...(typeof outcome.report.manifest?.target === 'string'
+          ? { target: outcome.report.manifest.target }
+          : {}),
+        ...(typeof outcome.report.manifest?.entry === 'string'
+          ? { entry: outcome.report.manifest.entry }
+          : {}),
+        specVersion: outcome.spec.version,
+        report: outcome.report as unknown as Record<string, JsonValue>,
         generation: outcome.generation as unknown as Record<string, JsonValue>,
       }
     },

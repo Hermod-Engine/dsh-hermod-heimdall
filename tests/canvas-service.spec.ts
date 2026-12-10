@@ -2888,6 +2888,223 @@ describe('debug sessions', () => {
     rmSync(root, { recursive: true, force: true })
   })
 
+  it('generates a firmware project, checks its manifest and enables the build gate', async () => {
+    const store = makeStore()
+    const root = mkdtempSync(join(tmpdir(), 'hermod-design-'))
+    const seen: {
+      outputDir: string
+      firmware: { language: string; target: string; entry: string }
+      environment?: string
+    }[] = []
+    const service = new HermodCanvasService(store, {
+      designRoot: root,
+      runGenerateFirmware: async (request) => {
+        seen.push(request)
+        mkdirSync(join(request.outputDir, 'src'), { recursive: true })
+        writeFileSync(
+          join(request.outputDir, 'platformio.ini'),
+          '[env:esp32s3]\nplatform = espressif32\n',
+          'utf8',
+        )
+        writeFileSync(join(request.outputDir, 'src/main.c'), 'void app_main(void) {}\n', 'utf8')
+        writeFileSync(
+          join(request.outputDir, 'hermod.firmware.json'),
+          JSON.stringify({
+            language: request.firmware.language,
+            target: request.firmware.target,
+            entry: request.firmware.entry,
+            sources: [request.firmware.entry],
+          }),
+          'utf8',
+        )
+        return {
+          passed: true,
+          tool: 'brokkr_generate_firmware',
+          library_version: 'hermod-brokkr-generate-firmware@0.1.0',
+          errors: [],
+          evidence: [{ kind: 'files', detail: '4 files' }],
+          details: {
+            outputDir: request.outputDir,
+            environment: 'esp32s3',
+            target: 'esp32s3',
+            language: 'c',
+            entry: 'src/main.c',
+            files: [{ name: 'platformio.ini', bytes: 42 }],
+            bytes: 42,
+            pinCount: 0,
+            languageAdjusted: false,
+          },
+        }
+      },
+    })
+    const canvas = service.open({
+      stage: 'proposal',
+      contract: {
+        requirement: {
+          name: 'Firmware Node',
+          useCase: 'Temperature monitoring over USB 5 V.',
+          form: '120x80x30 mm enclosure',
+          power: 'USB 5 V',
+          interfaces: 'I2C',
+          constraints: { firmware: 'ESP-IDF 5.x' },
+        },
+      },
+    })
+
+    const outcome = await service.generateFirmware(canvas.id)
+    expect(seen).toHaveLength(1)
+    expect(seen[0]?.outputDir).toBe(join(root, canvas.id, 'firmware'))
+    expect(seen[0]?.firmware).toMatchObject({
+      target: 'esp32s3',
+      language: 'c',
+      entry: 'src/main.c',
+    })
+    expect(outcome.firmwarePath).toBe(seen[0]?.outputDir)
+    expect(outcome.report.passed).toBe(true)
+    expect(outcome.snapshot.revision).toBe(canvas.revision + 1)
+    expect(outcome.snapshot.state).toBe('Draft')
+    expect(outcome.snapshot.contract.firmwarePath).toBe(outcome.firmwarePath)
+    expect(outcome.snapshot.contract.firmwareCheck).toMatchObject({ passed: true })
+    expect(outcome.snapshot.contract.firmwareBuild).toMatchObject({
+      projectDir: outcome.firmwarePath,
+      environment: 'esp32s3',
+    })
+    expect(outcome.snapshot.contract.design).toMatchObject({
+      version: 'hermod-design-spec@0.1.0',
+      firmware: {
+        path: outcome.firmwarePath,
+        tool: 'brokkr_generate_firmware',
+        target: 'esp32s3',
+        language: 'c',
+        entry: 'src/main.c',
+        environment: 'esp32s3',
+        pinCount: 0,
+      },
+    })
+    rmSync(root, { recursive: true, force: true })
+  })
+
+  it('maps firmware generation failures without moving the revision', async () => {
+    const store = makeStore()
+    const service = new HermodCanvasService(store, {
+      runGenerateFirmware: async () => ({
+        passed: false,
+        tool: 'brokkr_generate_firmware',
+        library_version: 'hermod-brokkr-generate-firmware@0.1.0',
+        errors: [
+          {
+            code: 'FIRMWARE_TARGET_UNSUPPORTED',
+            message: 'target "quantum" is not supported',
+          },
+        ],
+        evidence: [],
+        details: {},
+      }),
+    })
+    const canvas = service.open({
+      stage: 'proposal',
+      contract: {
+        requirement: {
+          name: 'Unsupported Firmware',
+          useCase: 'Temperature monitoring over USB 5 V.',
+          form: '120x80x30 mm enclosure',
+          power: 'USB 5 V',
+        },
+      },
+    })
+
+    await expect(service.generateFirmware(canvas.id)).rejects.toMatchObject({
+      code: 'CANVAS_FIRMWARE_GENERATION_FAILED',
+      message: expect.stringContaining('FIRMWARE_TARGET_UNSUPPORTED'),
+    })
+    expect(service.get(canvas.id).revision).toBe(canvas.revision)
+    expect(service.get(canvas.id).contract.firmwarePath).toBeUndefined()
+  })
+
+  it('reports firmware generation as unavailable without Brokkr', async () => {
+    const store = makeStore()
+    const service = new HermodCanvasService(store)
+    const canvas = service.open({
+      stage: 'proposal',
+      contract: {
+        requirement: {
+          name: 'No Brokkr',
+          useCase: 'Temperature monitoring over USB 5 V.',
+          form: '120x80x30 mm enclosure',
+          power: 'USB 5 V',
+        },
+      },
+    })
+
+    await expect(service.generateFirmware(canvas.id)).rejects.toMatchObject({
+      code: 'CANVAS_FIRMWARE_UNAVAILABLE',
+    })
+    expect(service.get(canvas.id).revision).toBe(canvas.revision)
+  })
+
+  it('dispatches design.generate with artifact=firmware', async () => {
+    const store = makeStore()
+    const root = mkdtempSync(join(tmpdir(), 'hermod-design-'))
+    const service = new HermodCanvasService(store, {
+      designRoot: root,
+      runGenerateFirmware: async (request) => {
+        mkdirSync(join(request.outputDir, 'src'), { recursive: true })
+        writeFileSync(join(request.outputDir, 'src/main.c'), 'int main(void) { return 0; }\n', 'utf8')
+        writeFileSync(
+          join(request.outputDir, 'hermod.firmware.json'),
+          JSON.stringify({
+            language: 'c',
+            target: request.firmware.target,
+            entry: request.firmware.entry,
+            sources: [request.firmware.entry],
+          }),
+          'utf8',
+        )
+        return {
+          passed: true,
+          tool: 'brokkr_generate_firmware',
+          library_version: 'hermod-brokkr-generate-firmware@0.1.0',
+          errors: [],
+          evidence: [],
+          details: {
+            outputDir: request.outputDir,
+            environment: request.firmware.target,
+            target: request.firmware.target,
+            language: 'c',
+            entry: request.firmware.entry,
+            bytes: 10,
+            pinCount: 0,
+          },
+        }
+      },
+    })
+    const canvas = service.open({
+      stage: 'proposal',
+      contract: {
+        requirement: {
+          name: 'Dispatch Firmware',
+          useCase: 'Temperature monitoring over USB 5 V.',
+          form: '120x80x30 mm enclosure',
+          power: 'USB 5 V',
+        },
+      },
+    })
+
+    const dispatched = await dispatchCanvas(service, 'design.generate', {
+      canvasId: canvas.id,
+      artifact: 'firmware',
+    })
+    expect(dispatched.ok).toBe(true)
+    if (!dispatched.ok) return
+    expect(dispatched.value).toMatchObject({
+      firmwarePath: join(root, canvas.id, 'firmware'),
+      report: { passed: true },
+      spec: { version: 'hermod-design-spec@0.1.0' },
+      generation: { passed: true },
+    })
+    rmSync(root, { recursive: true, force: true })
+  })
+
   it('rejects an unknown design artifact before calling an executor', async () => {
     const store = makeStore()
     let called = 0
@@ -2914,7 +3131,7 @@ describe('debug sessions', () => {
 
     const dispatched = await dispatchCanvas(service, 'design.generate', {
       canvasId: canvas.id,
-      artifact: 'firmware',
+      artifact: 'quantum',
     })
     expect(dispatched.ok).toBe(false)
     if (dispatched.ok) return

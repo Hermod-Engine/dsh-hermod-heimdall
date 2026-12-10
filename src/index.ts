@@ -45,6 +45,7 @@ import {
   createGenerateBoardTool,
   createGenerateDesignTool,
   createGenerateEnclosureTool,
+  createGenerateFirmwareTool,
   createGenerateStepTool,
   createGetCanvasTool,
   createResolveCanvasTool,
@@ -145,6 +146,7 @@ export type {
   CanvasBoardOutcome,
   CanvasDesignOutcome,
   CanvasEnclosureOutcome,
+  CanvasFirmwareGenerateOutcome,
   CanvasStepOutcome,
   CanvasDiagnosticsOutcome,
   CanvasFirmwareBuildOutcome,
@@ -153,6 +155,7 @@ export type {
   CanvasExportStepRunner,
   CanvasGenerateBoardRunner,
   CanvasGenerateEnclosureRunner,
+  CanvasGenerateFirmwareRunner,
   CanvasGenerateSchematicRunner,
   CanvasQuoteItem,
   CanvasQuoteOutcome,
@@ -313,6 +316,8 @@ export {
   createGenerateDesignSpecTool,
   createGenerateBoardTool,
   createGenerateDesignTool,
+  createGenerateEnclosureTool,
+  createGenerateFirmwareTool,
   createGenerateStepTool,
   createGetCanvasTool,
   createResolveCanvasTool,
@@ -700,6 +705,13 @@ export function apply(ctx: Context, config: Config): void {
         recommendationStats,
       }
     },
+    runGenerateFirmware: async (input, signal) => {
+      const service = ctx.get(FIRMWARE_SERVICE) as Partial<FirmwareServiceLike> | undefined
+      if (typeof service?.generateFirmware !== 'function') {
+        throw new Error('hermodFirmware.generateFirmware is not available (Brokkr missing).')
+      }
+      return await service.generateFirmware(input, signal)
+    },
     runFirmware: async (request, signal) => {
       const service = ctx.get(FIRMWARE_SERVICE) as Partial<FirmwareServiceLike> | undefined
       if (typeof service?.buildFirmware !== 'function') {
@@ -914,6 +926,8 @@ export function apply(ctx: Context, config: Config): void {
     canvasService.generateStep(canvasId, input)
   deps.generateEnclosure = (canvasId, input) =>
     canvasService.generateEnclosure(canvasId, input)
+  deps.generateFirmware = (canvasId, input) =>
+    canvasService.generateFirmware(canvasId, input)
   ctx.effect(() => () => canvasService.dispose())
   ctx.provide(CANVAS_SERVICE, canvasService)
   ctx.inject(['connection', 'webServer'], (scope) => {
@@ -929,13 +943,14 @@ export function apply(ctx: Context, config: Config): void {
   ctx.tools.register(createGenerateBoardTool(deps))
   ctx.tools.register(createGenerateStepTool(deps))
   ctx.tools.register(createGenerateEnclosureTool(deps))
+  ctx.tools.register(createGenerateFirmwareTool(deps))
   ctx.tools.register(createGetCanvasTool(deps))
   ctx.tools.register(createResolveDecisionTool(deps))
   ctx.tools.register(createResolveCanvasTool(deps))
   ctx.tools.register(createReviseProposalTool(deps))
 
   ctx.logger(name).info(
-    'registered 11 Hermod gate tools (autoPropose=%s, recommendations=%s, stages=%s)',
+    'registered 12 Hermod gate tools (autoPropose=%s, recommendations=%s, stages=%s)',
     config.autoPropose,
     config.recommendations,
     Object.keys(config.stageRequirements).join(','),

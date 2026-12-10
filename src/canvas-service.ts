@@ -982,6 +982,15 @@ export interface CanvasStepOutcome {
   stepPath: string
 }
 
+/** Requirement -> design spec -> generated PlatformIO firmware project checked locally. */
+export interface CanvasFirmwareGenerateOutcome {
+  snapshot: CanvasSnapshot
+  spec: DesignSpec
+  generation: ReturnType<typeof normalizeExecutorResult>
+  report: FirmwareCheckReport
+  firmwarePath: string
+}
+
 /** Requirement -> board STEP -> real CadQuery enclosure STEP within the envelope. */
 export interface CanvasEnclosureOutcome {
   snapshot: CanvasSnapshot
@@ -1022,6 +1031,20 @@ export type CanvasGenerateBoardRunner = (
 
 export type CanvasExportStepRunner = (
   request: { projectPath: string; outputPath?: string },
+  signal: AbortSignal,
+) => Promise<unknown>
+
+export type CanvasGenerateFirmwareRunner = (
+  request: {
+    outputDir: string
+    firmware: {
+      language: string
+      target: string
+      entry: string
+      pins?: { pin: string; net: string; function?: string }[]
+    }
+    environment?: string
+  },
   signal: AbortSignal,
 ) => Promise<unknown>
 
@@ -1098,6 +1121,12 @@ export interface CanvasService {
     input?: { outputPath?: string; expectedRevision?: number },
     signal?: AbortSignal,
   ): Promise<CanvasEnclosureOutcome>
+  /** Generate a PlatformIO firmware project from the spec and reopen Draft. */
+  generateFirmware(
+    canvasId: string,
+    input?: { outputPath?: string; expectedRevision?: number },
+    signal?: AbortSignal,
+  ): Promise<CanvasFirmwareGenerateOutcome>
   /** Build a local-only diagnostic bundle; never mutates the canvas. */
   diagnostics(canvasId: string): CanvasDiagnosticsOutcome
   /** Read-only knowledge flywheel metrics; never mutates the canvas. */
@@ -1406,6 +1435,8 @@ export interface CanvasServiceOptions {
   runExportStep?: CanvasExportStepRunner
   /** Enclosure generator; absent when Magni does not expose generateEnclosure. */
   runGenerateEnclosure?: CanvasGenerateEnclosureRunner
+  /** Firmware project generator; absent when Brokkr does not expose generateFirmware. */
+  runGenerateFirmware?: CanvasGenerateFirmwareRunner
   /** Drawing runner; absent in contexts without Thor/Magni wiring. */
   runDrawing?: CanvasDrawingRunner
   /** Candidate runner; absent when Mimir is not mounted. */
@@ -1454,6 +1485,7 @@ export class HermodCanvasService implements CanvasService {
   readonly #runGenerateBoard: CanvasGenerateBoardRunner | undefined
   readonly #runExportStep: CanvasExportStepRunner | undefined
   readonly #runGenerateEnclosure: CanvasGenerateEnclosureRunner | undefined
+  readonly #runGenerateFirmware: CanvasGenerateFirmwareRunner | undefined
   readonly #runDrawing: CanvasDrawingRunner | undefined
   readonly #runCandidates: CanvasCandidateRunner | undefined
   readonly #runQuotes: CanvasQuoteRunner | undefined
@@ -1481,6 +1513,7 @@ export class HermodCanvasService implements CanvasService {
     this.#runGenerateBoard = options.runGenerateBoard
     this.#runExportStep = options.runExportStep
     this.#runGenerateEnclosure = options.runGenerateEnclosure
+    this.#runGenerateFirmware = options.runGenerateFirmware
     this.#runDrawing = options.runDrawing
     this.#runCandidates = options.runCandidates
     this.#runQuotes = options.runQuotes
@@ -2214,6 +2247,171 @@ export class HermodCanvasService implements CanvasService {
     )
     this.#emit('revised', `设计外壳已生成：${resolved}`, snapshot)
     return { snapshot, spec, generation, enclosurePath: resolved, interior }
+  }
+
+  async generateFirmware(
+    canvasId: string,
+    input: { outputPath?: string; expectedRevision?: number } = {},
+    signal?: AbortSignal,
+  ): Promise<CanvasFirmwareGenerateOutcome> {
+    const canvas = this.#store.get(canvasId)
+    const spec = buildDesignSpec(canvas.contract)
+    const requiredGaps = spec.gaps.filter((gap) => gap.required)
+    if (requiredGaps.length > 0) {
+      throw new CanvasError(
+        'CANVAS_DESIGN_INCOMPLETE',
+        `Design specification is incomplete: ${requiredGaps
+          .map((gap) => gap.field)
+          .join(', ')}.`,
+      )
+    }
+    if (this.#runGenerateFirmware === undefined) {
+      throw new CanvasError(
+        'CANVAS_FIRMWARE_UNAVAILABLE',
+        'hermodFirmware.generateFirmware is not available (Brokkr missing or too old).',
+      )
+    }
+    const safeCanvasId = canvasId.replace(/[^A-Za-z0-9_-]+/g, '_')
+    const outputDir =
+      input.outputPath ?? join(this.#designRoot, safeCanvasId, 'firmware')
+
+    let raw: unknown
+    try {
+      raw = await this.#runGenerateFirmware(
+        {
+          outputDir,
+          firmware: {
+            language: spec.firmware.language,
+            target: spec.firmware.target,
+            entry: spec.firmware.entry,
+            ...(spec.firmware.pins.length === 0
+              ? {}
+              : { pins: spec.firmware.pins }),
+          },
+        },
+        signal ?? new AbortController().signal,
+      )
+    } catch (error) {
+      throw new CanvasError(
+        'CANVAS_FIRMWARE_GENERATION_FAILED',
+        error instanceof Error ? error.message : String(error),
+      )
+    }
+
+    let generation: ReturnType<typeof normalizeExecutorResult>
+    try {
+      generation = normalizeExecutorResult(
+        { executor: 'brokkr', check: 'firmware', required: true, level: 'Critical' },
+        raw,
+      )
+    } catch (error) {
+      throw new CanvasError(
+        'CANVAS_FIRMWARE_GENERATION_FAILED',
+        error instanceof Error ? error.message : String(error),
+      )
+    }
+    if (!generation.passed) {
+      throw new CanvasError(
+        'CANVAS_FIRMWARE_GENERATION_FAILED',
+        generation.errors.map((error) => `${error.code}: ${error.message}`).join('; ') ||
+          'Firmware generation failed.',
+      )
+    }
+
+    const firmwarePath =
+      typeof generation.details.outputDir === 'string'
+        ? generation.details.outputDir
+        : outputDir
+    const generatedAt = new Date().toISOString()
+    let report = checkFirmwareProject(firmwarePath, generatedAt)
+    const declaredPins = report.manifest?.pins ?? []
+    if (declaredPins.length > 0) {
+      const schematicPath =
+        typeof canvas.contract.schematicPath === 'string'
+          ? canvas.contract.schematicPath.trim()
+          : ''
+      if (schematicPath === '') {
+        report = {
+          ...report,
+          passed: false,
+          errors: [
+            ...report.errors,
+            {
+              code: 'FIRMWARE_SCHEMATIC_MISSING',
+              message:
+                'manifest 声明了 pins[]，但契约缺少 schematicPath，无法交叉校验引脚。',
+            },
+          ],
+        }
+      } else {
+        try {
+          const schematic = await this.schematic(canvasId)
+          report = applyFirmwarePinCheck(report, schematic.pins)
+        } catch (error) {
+          report = {
+            ...report,
+            passed: false,
+            errors: [
+              ...report.errors,
+              {
+                code: 'FIRMWARE_SCHEMATIC_UNAVAILABLE',
+                message: error instanceof Error ? error.message : String(error),
+              },
+            ],
+          }
+        }
+      }
+    }
+    if (!report.passed) {
+      throw new CanvasError(
+        'CANVAS_FIRMWARE_GENERATION_FAILED',
+        report.errors.map((error) => `${error.code}: ${error.message}`).join('; ') ||
+          'The generated firmware project failed its manifest check.',
+      )
+    }
+
+    const environment =
+      typeof generation.details.environment === 'string'
+        ? generation.details.environment
+        : null
+    const snapshot = this.#store.setContract(
+      canvasId,
+      {
+        firmwarePath,
+        firmwareCheck: report as unknown as JsonValue,
+        firmwareBuildResult: null,
+        ...(environment === null
+          ? {}
+          : { firmwareBuild: { projectDir: firmwarePath, environment } }),
+        design: {
+          version: spec.version,
+          generatedAt,
+          firmware: {
+            path: firmwarePath,
+            generatedAt,
+            tool: generation.tool,
+            library_version: generation.library_version,
+            target: generation.details.target ?? null,
+            language: generation.details.language ?? null,
+            entry: generation.details.entry ?? null,
+            environment,
+            files: generation.details.files ?? [],
+            bytes:
+              typeof generation.details.bytes === 'number'
+                ? generation.details.bytes
+                : null,
+            pinCount:
+              typeof generation.details.pinCount === 'number'
+                ? generation.details.pinCount
+                : null,
+            languageAdjusted: generation.details.languageAdjusted === true,
+          },
+        },
+      },
+      input.expectedRevision,
+    )
+    this.#emit('revised', `设计固件已生成：${firmwarePath}`, snapshot)
+    return { snapshot, spec, generation, report, firmwarePath }
   }
 
   sync(): void {
@@ -4773,11 +4971,12 @@ export async function dispatchCanvas(
           artifact !== 'schematic' &&
           artifact !== 'board' &&
           artifact !== 'step' &&
-          artifact !== 'enclosure'
+          artifact !== 'enclosure' &&
+          artifact !== 'firmware'
         ) {
           throw new CanvasError(
             'CANVAS_INVALID_INPUT',
-            'artifact must be "schematic", "board", "step" or "enclosure".',
+            'artifact must be "schematic", "board", "step", "enclosure" or "firmware".',
           )
         }
         const value =
@@ -4787,7 +4986,9 @@ export async function dispatchCanvas(
               ? await service.generateStep(readString(input, 'canvasId'), request)
               : artifact === 'enclosure'
                 ? await service.generateEnclosure(readString(input, 'canvasId'), request)
-                : await service.generateDesign(readString(input, 'canvasId'), request)
+                : artifact === 'firmware'
+                  ? await service.generateFirmware(readString(input, 'canvasId'), request)
+                  : await service.generateDesign(readString(input, 'canvasId'), request)
         return { ok: true, value: value as unknown as JsonValue }
       }
       case 'diagnostics':

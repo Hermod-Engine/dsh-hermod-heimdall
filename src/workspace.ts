@@ -164,6 +164,7 @@ export type WorkspaceActionCommand =
   | { type: 'run-gate'; stage: DesignStage }
   | { type: 'generate-drawing'; artifact: WorkspaceArtifactKind }
   | { type: 'generate-enclosure' }
+  | { type: 'generate-firmware' }
   | { type: 'generate-manufacturing' }
   | { type: 'check-firmware' }
   | { type: 'build-firmware' }
@@ -1216,6 +1217,22 @@ export function buildWorkspaceProjection(
       continue
     }
     if (kind === 'firmware') {
+      if (source === undefined && isRecord(snapshot.contract.design)) {
+        nextActions.push(
+          action(
+            snapshot,
+            'firmware:generate',
+            'normal',
+            'firmware',
+            '生成固件工程',
+            '设计规格已编译；可生成 PlatformIO 工程、清单并启用构建门禁。',
+            node.id,
+            { type: 'generate-firmware' },
+            'debug',
+          ),
+        )
+        continue
+      }
       const buildConfig = isRecord(snapshot.contract.firmwareBuild)
         ? snapshot.contract.firmwareBuild
         : undefined

@@ -211,6 +211,21 @@ export interface ElectricalServiceLike {
 }
 
 export interface FirmwareServiceLike {
+  /** Optional: generate a deterministic PlatformIO project from a design spec. */
+  generateFirmware?(
+    request: {
+      outputDir: string
+      firmware: {
+        language: string
+        target: string
+        entry: string
+        mcuRef?: string
+        pins?: { pin: string; net: string; function?: string }[]
+      }
+      environment?: string
+    },
+    signal: AbortSignal,
+  ): Promise<unknown>
   /** Optional: build a PlatformIO project and return a Brokkr evidence envelope. */
   buildFirmware?(
     request: {

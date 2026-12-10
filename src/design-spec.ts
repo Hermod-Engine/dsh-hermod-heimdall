@@ -290,6 +290,7 @@ function detectMaterial(text: string): string | undefined {
 }
 
 function detectTarget(text: string): string {
+  if (hasAny(text, ['native', 'host build', 'host-build', 'simulator'])) return 'native'
   if (hasAny(text, ['esp32-s3', 'esp32s3'])) return 'esp32s3'
   if (hasAny(text, ['esp32'])) return 'esp32'
   if (hasAny(text, ['stm32'])) return 'stm32'
