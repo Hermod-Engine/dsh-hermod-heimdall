@@ -11,9 +11,14 @@ import {
   createGenerateBoardTool,
   createGenerateDesignSpecTool,
   createGenerateDesignTool,
+  createGenerateStepTool,
 } from '../src/tools.js'
 import type { HeimdallToolDeps } from '../src/tools.js'
-import type { CanvasBoardOutcome, CanvasDesignOutcome } from '../src/canvas-service.js'
+import type {
+  CanvasBoardOutcome,
+  CanvasDesignOutcome,
+  CanvasStepOutcome,
+} from '../src/canvas-service.js'
 import type { Config } from '../src/config.js'
 
 const ENVIRONMENT_NODE: Record<string, JsonValue> = {
@@ -286,6 +291,66 @@ describe('requirement-to-design spec', () => {
       specVersion: DESIGN_SPEC_VERSION,
       generation: { passed: true },
     })
+  })
+
+  it('executes STEP generation through the model tool', async () => {
+    const spec = buildDesignSpec(ENVIRONMENT_NODE)
+    const seen: { canvasId: string; outputPath?: string }[] = []
+    const deps: HeimdallToolDeps = {
+      ...toolDeps(ENVIRONMENT_NODE),
+      generateStep: async (canvasId, input) => {
+        seen.push({
+          canvasId,
+          ...(input.outputPath === undefined ? {} : { outputPath: input.outputPath }),
+        })
+        return {
+          snapshot: { id: canvasId, revision: 11, state: 'Draft' },
+          spec,
+          generation: {
+            executor: 'thor',
+            check: 'geometry',
+            tool: 'thor_export_step',
+            passed: true,
+            library_version: 'hermod-thor-export-step@0.1.0',
+            errors: [],
+            evidence: [{ kind: 'step', detail: '42672 bytes' }],
+            details: { resolvedOutputPath: '/tmp/board.step', bytes: 42672 },
+          },
+          stepPath: '/tmp/board.step',
+        } as unknown as CanvasStepOutcome
+      },
+    }
+    const tool = createGenerateStepTool(deps)
+    const result = (await tool.execute(
+      { canvasId: 'canvas-1', outputPath: '/tmp/requested.step' },
+      exec(),
+    )) as {
+      passed: boolean
+      canvasId: string
+      revision: number
+      stepPath: string
+      specVersion: string
+      generation: { passed: boolean }
+    }
+
+    expect(seen).toEqual([
+      { canvasId: 'canvas-1', outputPath: '/tmp/requested.step' },
+    ])
+    expect(result).toMatchObject({
+      passed: true,
+      canvasId: 'canvas-1',
+      revision: 11,
+      stepPath: '/tmp/board.step',
+      specVersion: DESIGN_SPEC_VERSION,
+      generation: { passed: true },
+    })
+  })
+
+  it('reports STEP generation as unavailable without a canvas service', async () => {
+    const tool = createGenerateStepTool(toolDeps(ENVIRONMENT_NODE))
+    await expect(
+      tool.execute({ canvasId: 'canvas-1' }, exec()),
+    ).rejects.toMatchObject({ code: 'CANVAS_DESIGN_UNAVAILABLE' })
   })
 
   it('reports board generation as unavailable without a canvas service', async () => {

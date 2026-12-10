@@ -44,6 +44,7 @@ import {
   createGenerateDesignSpecTool,
   createGenerateBoardTool,
   createGenerateDesignTool,
+  createGenerateStepTool,
   createGetCanvasTool,
   createResolveCanvasTool,
   createResolveDecisionTool,
@@ -142,10 +143,12 @@ export type {
   CanvasCandidateOutcome,
   CanvasBoardOutcome,
   CanvasDesignOutcome,
+  CanvasStepOutcome,
   CanvasDiagnosticsOutcome,
   CanvasFirmwareBuildOutcome,
   CanvasFirmwareOutcome,
   CanvasFirmwareRunner,
+  CanvasExportStepRunner,
   CanvasGenerateBoardRunner,
   CanvasGenerateSchematicRunner,
   CanvasQuoteItem,
@@ -307,6 +310,7 @@ export {
   createGenerateDesignSpecTool,
   createGenerateBoardTool,
   createGenerateDesignTool,
+  createGenerateStepTool,
   createGetCanvasTool,
   createResolveCanvasTool,
   createResolveDecisionTool,
@@ -762,6 +766,15 @@ export function apply(ctx: Context, config: Config): void {
       }
       return await service.generateBoard(input, signal)
     },
+    runExportStep: async (input, signal) => {
+      const service = ctx.get(ELECTRICAL_SERVICE) as
+        | Partial<ElectricalServiceLike>
+        | undefined
+      if (service === undefined || typeof service.exportStep !== 'function') {
+        throw new Error('hermodElectrical.exportStep is not available (Thor missing).')
+      }
+      return await service.exportStep(input, signal)
+    },
     runSchematic: async (input) => {
       const service = ctx.get(ELECTRICAL_SERVICE) as Partial<ElectricalServiceLike> | undefined
       if (service === undefined || typeof service.exportSchematic !== 'function') {
@@ -883,6 +896,8 @@ export function apply(ctx: Context, config: Config): void {
     canvasService.generateDesign(canvasId, input)
   deps.generateBoard = (canvasId, input) =>
     canvasService.generateBoard(canvasId, input)
+  deps.generateStep = (canvasId, input) =>
+    canvasService.generateStep(canvasId, input)
   ctx.effect(() => () => canvasService.dispose())
   ctx.provide(CANVAS_SERVICE, canvasService)
   ctx.inject(['connection', 'webServer'], (scope) => {
@@ -896,13 +911,14 @@ export function apply(ctx: Context, config: Config): void {
   ctx.tools.register(createGenerateDesignSpecTool(deps))
   ctx.tools.register(createGenerateDesignTool(deps))
   ctx.tools.register(createGenerateBoardTool(deps))
+  ctx.tools.register(createGenerateStepTool(deps))
   ctx.tools.register(createGetCanvasTool(deps))
   ctx.tools.register(createResolveDecisionTool(deps))
   ctx.tools.register(createResolveCanvasTool(deps))
   ctx.tools.register(createReviseProposalTool(deps))
 
   ctx.logger(name).info(
-    'registered 9 Hermod gate tools (autoPropose=%s, recommendations=%s, stages=%s)',
+    'registered 10 Hermod gate tools (autoPropose=%s, recommendations=%s, stages=%s)',
     config.autoPropose,
     config.recommendations,
     Object.keys(config.stageRequirements).join(','),

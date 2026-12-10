@@ -180,6 +180,32 @@ describe('workspace projection', () => {
     ).toBeUndefined()
   })
 
+  it('marks a design-exported STEP ready from its design record', () => {
+    const { store, snapshot } = proposalCanvas()
+    store.setContract(snapshot.id, {
+      boardPath: '/designs/board.kicad_pcb',
+      stepPath: '/designs/board.step',
+      design: {
+        version: 'hermod-design-spec@0.1.0',
+        generatedAt: '2026-12-10T03:00:00.000Z',
+        step: {
+          path: '/designs/board.step',
+          generatedAt: '2026-12-10T03:00:00.000Z',
+          tool: 'thor_export_step',
+          bytes: 42672,
+        },
+      },
+    })
+    const projection = buildWorkspaceProjection(store.get(snapshot.id))
+    const step = projection.nodes.find((node) => node.artifactKind === 'step')
+    expect(step?.status).toBe('ready')
+    expect(step?.source).toEqual({ field: 'boardPath', path: '/designs/board.kicad_pcb' })
+    expect(step?.generatedAt).toBe('2026-12-10T03:00:00.000Z')
+    expect(
+      projection.nextActions.find((action) => action.targetId === step?.id),
+    ).toBeUndefined()
+  })
+
   it('projects the manufacturing package and its next action', () => {
     const { store, snapshot } = proposalCanvas()
     store.setContract(snapshot.id, { boardPath: '/boards/board.kicad_pcb' })

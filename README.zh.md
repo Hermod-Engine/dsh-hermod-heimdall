@@ -17,7 +17,7 @@ Hermod 的编排与门禁插件：维护设计阶段状态机、校验阶段契�
 ## 当前状态（Milestone 25-B：原理图物化）
 
 - DSH/Cordis 插件骨架：`name = 'hermod-heimdall'`，`inject = ['tools']`
-- 9 个工具：`hermod_advance_stage`、`hermod_check_cross_domain`、`hermod_generate_design_spec`、`hermod_generate_design`、`hermod_generate_board`、`hermod_get_canvas`、`hermod_resolve_decision`、`hermod_resolve_canvas`、`hermod_revise_proposal`
+- 10 个工具：`hermod_advance_stage`、`hermod_check_cross_domain`、`hermod_generate_design_spec`、`hermod_generate_design`、`hermod_generate_board`、`hermod_generate_step`、`hermod_get_canvas`、`hermod_resolve_decision`、`hermod_resolve_canvas`、`hermod_revise_proposal`
 - 跨域一致性门禁（M19-A）：`cross_domain` 阶段在契约字段齐全后，对设计树的 `provides` / `interface` / `depends` 显式连接做确定性检查——端口方向、端口类型、电源轨电压（源 `voltageOut` 对目标 `voltageMin`/`voltageMax`，0.05 V 容差）、数据协议（特定端口与选型 `interfaces` 必须同时支持），并把契约 `powerBudget` 峰值电流与已绑定电源的最大 `currentMax` 对照。冲突生成 CCS 决策节点（`interfaces.<edgeId>`）与 `Critical` 热点，阻断阶段推进；无选型快照或缺少端口时只记录“未检查”，不猜测。检查不解析自然语言、不访问网络。
 - 固件引脚一致性（M19-A2）：`hermod.firmware.json` 新增可选 `mcuRef` 与 `pins[]{pin,net,function?}`；`firmware.check` 在声明 `pins[]` 时读取契约 `schematicPath`，调用 Thor 原理图导出的 `pins[]`，按 `mcuRef` 过滤 MCU 引脚并逐条比对网络。错误码 `FIRMWARE_MCU_MISSING`/`FIRMWARE_PIN_DUPLICATE`/`FIRMWARE_PIN_MISSING`/`FIRMWARE_PIN_NET_MISMATCH`/`FIRMWARE_SCHEMATIC_MISSING`/`FIRMWARE_SCHEMATIC_UNAVAILABLE`；结果带 `pinCheck{mcuRef,declared,matched,mismatched,missing,unused}`。只做确定性比对，不执行构建。
 - 模拟供应商报价（M19-B1）：`quotes.refresh` 对已绑定主选型调用 Mimir 的供应商适配器（当前为确定性模拟器），把报价写入 `DesignSelection.offers`，由既有 BOM 规则重算库存/MOQ/交期风险。支持 `normal`/`shortage`/`price-spike`/`long-lead`/`no-offer` 场景；适配器缺失返回 `CANVAS_QUOTES_UNAVAILABLE`，非法载荷或调用失败同样结构化返回且不写 revision。真实立创 API 适配器待凭证配置后替换，协议不变。
@@ -77,6 +77,7 @@ DSH 插件是 Cordis 插件（`apply(ctx, config)`），模型可见工具用 `c
 | `hermod_generate_design_spec` | 把需求编译为确定性设计规格（功能块、选型类型、电源树、接口、机械包络、固件目标、产物计划与缺口）；只读 |
 | `hermod_generate_design` | 经 Thor 把设计规格物化为真实 KiCad 原理图、运行 ERC、写回 `schematicPath` 并回到 `Draft`；调用执行器前拒绝必填缺口 |
 | `hermod_generate_board` | 经 Thor 把同一规格物化为真实双层 KiCad PCB、运行 DRC、写回 `boardPath` 并回到 `Draft`；未连接或 error 级 DRC 使工具失败 |
+| `hermod_generate_step` | 经 Thor 把生成的板导出为 STEP、写回 `stepPath` 并回到 `Draft`；`boardPath` 缺失或导出失败时失败 |
 | `hermod_get_canvas` | 读取画布：状态、契约、决策节点、解答、风险热点 |
 | `hermod_resolve_decision` | 记录工程师选择：`optionId` / `freeText` / `fieldValue`，可写回契约 |
 | `hermod_resolve_canvas` | 对 `Proposed` 画布执行 `accept` / `reject` |
@@ -130,6 +131,10 @@ interface CanvasSnapshot {
 ## PCB 物化（M25-C）
 
 `hermod_generate_board` 与带 `artifact: "board"` 的 `design.generate` RPC 复用同一份编译规格。Thor 在 `$DSH_HOME/hermod-designs/<canvas>/board.kicad_pcb` 写出脚手架布局与简化双层布线的板文件，再用真实 DRC 校验。只有通过的证据信封才写入 `contract.boardPath` 与 `contract.design.board{path,generatedAt,tool,library_version,componentCount,netCount,trackCount,viaCount,drc}`，经 CAS 打回 `Draft` 并发出 `revised`。error 级违规或未连接项以 `CANVAS_BOARD_GENERATION_FAILED` 失败；规格不完整与 Thor 缺失仍为 `CANVAS_DESIGN_INCOMPLETE` / `CANVAS_DESIGN_UNAVAILABLE`，均不改变 revision。原理图与 PCB 元数据在 `contract.design` 下并存，各带独立时间戳。workspace 依据 `design.board.drc.passed` 把 PCB 产物标为 `ready`，并移除重复的生成动作。安装态验证：同一画布生成 13,456 B 板文件，7 元件 / 5 网络 / 27 条走线 / 22 个过孔；真实 DRC 返回 0 error / 0 未连接 / 7 条封装库 warning，revision 推进到 3 `Draft`，workspace 中原理图与 PCB 均为 `ready`。
+
+## STEP 物化（M25-D）
+
+`hermod_generate_step` 与带 `artifact: "step"` 的 `design.generate` 复用 `contract.boardPath`：Thor 运行 `kicad-cli pcb export step`，只有通过的信封才写入 `contract.stepPath` 与 `contract.design.step{path,generatedAt,tool,library_version,bytes}`，经 CAS 打回 `Draft` 并发出 `revised`。Thor 现在返回绝对 `resolvedOutputPath` 与文件大小，路径不再依赖 DSH 工作目录。缺少板文件返回 `CANVAS_DESIGN_INCOMPLETE`，Thor 缺失返回 `CANVAS_DESIGN_UNAVAILABLE`，导出失败返回 `CANVAS_STEP_GENERATION_FAILED`，均不改变 revision。现有机械门禁通过 Magni `magni_geometry_check` 消费 `stepPath`，workspace 依据 `design.step` 把 STEP 产物标为 `ready`。安装态验证：42,634 B STEP 的 BRep 包围盒为 230.54 × 72.16 × 1.52 mm，在容纳它的测试外壳中通过 CadQuery 2.8.0 容纳检查；按需求 120 × 80 × 30 mm 包络检查时，脚手架板报告 `OUT_OF_ENCLOSURE`，这是下一步布局任务。
 
 ## 跨域一致性检查（M19-A）
 
@@ -344,7 +349,7 @@ pnpm test
 pnpm build
 ```
 
-测试覆盖：状态机、契约写回、决策解答、接受/拒绝、重复门禁去重、下游预览、Mimir 推荐写回、事件发布、真实 `defineTool` 执行链路，以及制造包归一化/就绪检查/文件丢失、DFM 归一化/失败阻断、交付清单校验和、模拟板厂报价确定性/场景/非法输入、模拟下单与回执持久化、未就绪与适配器失败分支、升级后选型复核的保留/切换/暂缓/约束失败与 workspace 归属、批量复核、批量撤销、撤销切换、历史解析、跨画布对比与回放计划/应用/跳过原因/无操作/CAS、设计规格编译、原理图/PCB 生成、逐产物时间戳与 workspace 就绪度（215 个测试）。
+测试覆盖：状态机、契约写回、决策解答、接受/拒绝、重复门禁去重、下游预览、Mimir 推荐写回、事件发布、真实 `defineTool` 执行链路，以及制造包归一化/就绪检查/文件丢失、DFM 归一化/失败阻断、交付清单校验和、模拟板厂报价确定性/场景/非法输入、模拟下单与回执持久化、未就绪与适配器失败分支、升级后选型复核的保留/切换/暂缓/约束失败与 workspace 归属、批量复核、批量撤销、撤销切换、历史解析、跨画布对比与回放计划/应用/跳过原因/无操作/CAS、设计规格编译、原理图/PCB/STEP 生成、逐产物时间戳与 workspace 就绪度（222 个测试）。
 
 ## 本地挂载到 DSH
 
@@ -371,7 +376,7 @@ npx @deepseek-ai/dsh@0.2.2-rc.5 --patch /tmp/hermod.cordis.yml --profile web --n
 - `src/cross-domain.ts` — 跨域一致性纯函数、错误码与 CCS 选项
 - `src/selection-review.ts` — 升级后选型复核的确定性字段、选项与证据
 - `src/design-spec.ts` — 需求到设计规格编译器
-- `src/tools.ts` — 8 个工具与模型可见渲染
+- `src/tools.ts` — 10 个工具与模型可见渲染
 - `src/events.ts` — `hermod/canvas-event` 契约
 - `src/config.ts` — Schemastery 配置
 - `tests/` — 状态机、门禁、CCS 集成、真实 `defineTool` 执行链路

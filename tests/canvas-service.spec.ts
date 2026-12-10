@@ -2487,6 +2487,163 @@ describe('debug sessions', () => {
     rmSync(root, { recursive: true, force: true })
   })
 
+  it('exports the generated board as STEP and writes stepPath back as Draft', async () => {
+    const store = makeStore()
+    const root = mkdtempSync(join(tmpdir(), 'hermod-design-'))
+    const seen: { projectPath: string; outputPath?: string }[] = []
+    const service = new HermodCanvasService(store, {
+      designRoot: root,
+      runExportStep: async (request) => {
+        seen.push(request)
+        return {
+          passed: true,
+          tool: 'thor_export_step',
+          library_version: 'hermod-thor-export-step@0.1.0',
+          errors: [],
+          evidence: [{ kind: 'step', detail: '42672 bytes' }],
+          details: {
+            outputPath: request.outputPath,
+            resolvedOutputPath: request.outputPath,
+            exitCode: 0,
+            bytes: 42672,
+          },
+        }
+      },
+    })
+    const canvas = service.open({
+      stage: 'proposal',
+      contract: {
+        requirement: {
+          name: 'Environmental Node',
+          useCase: 'Temperature monitoring over USB 5 V.',
+          power: 'USB 5 V',
+          interfaces: 'I2C',
+        },
+        boardPath: '/designs/board.kicad_pcb',
+      },
+    })
+
+    const outcome = await service.generateStep(canvas.id)
+    expect(seen).toEqual([
+      {
+        projectPath: '/designs/board.kicad_pcb',
+        outputPath: join(root, canvas.id, 'board.step'),
+      },
+    ])
+    expect(outcome.stepPath).toBe(seen[0]?.outputPath)
+    expect(outcome.generation.passed).toBe(true)
+    expect(outcome.snapshot.revision).toBe(canvas.revision + 1)
+    expect(outcome.snapshot.contract.stepPath).toBe(outcome.stepPath)
+    expect(outcome.snapshot.contract.design).toMatchObject({
+      version: 'hermod-design-spec@0.1.0',
+      step: {
+        path: outcome.stepPath,
+        tool: 'thor_export_step',
+        bytes: 42672,
+      },
+    })
+    rmSync(root, { recursive: true, force: true })
+  })
+
+  it('rejects STEP export before a board exists', async () => {
+    const store = makeStore()
+    let called = 0
+    const service = new HermodCanvasService(store, {
+      runExportStep: async () => {
+        called += 1
+        return { passed: true }
+      },
+    })
+    const canvas = service.open({
+      stage: 'proposal',
+      contract: {
+        requirement: {
+          name: 'No Board',
+          useCase: 'Temperature monitoring over USB 5 V.',
+          power: 'USB 5 V',
+        },
+      },
+    })
+
+    await expect(service.generateStep(canvas.id)).rejects.toMatchObject({
+      code: 'CANVAS_DESIGN_INCOMPLETE',
+      message: expect.stringContaining('boardPath'),
+    })
+    expect(called).toBe(0)
+    expect(service.get(canvas.id).revision).toBe(canvas.revision)
+  })
+
+  it('returns a structured failure when STEP export fails', async () => {
+    const store = makeStore()
+    const service = new HermodCanvasService(store, {
+      runExportStep: async () => ({
+        passed: false,
+        tool: 'thor_export_step',
+        library_version: 'hermod-thor-export-step@0.1.0',
+        errors: [{ code: 'STEP_EXPORT_FAILED', message: 'kicad-cli failed' }],
+        evidence: [],
+        details: {},
+      }),
+    })
+    const canvas = service.open({
+      stage: 'proposal',
+      contract: {
+        requirement: {
+          name: 'Failing STEP',
+          useCase: 'Temperature monitoring over USB 5 V.',
+          power: 'USB 5 V',
+        },
+        boardPath: '/designs/board.kicad_pcb',
+      },
+    })
+
+    await expect(service.generateStep(canvas.id)).rejects.toMatchObject({
+      code: 'CANVAS_STEP_GENERATION_FAILED',
+      message: expect.stringContaining('STEP_EXPORT_FAILED'),
+    })
+    expect(service.get(canvas.id).contract.stepPath).toBeUndefined()
+  })
+
+  it('dispatches design.generate with artifact=step', async () => {
+    const store = makeStore()
+    const root = mkdtempSync(join(tmpdir(), 'hermod-design-'))
+    const service = new HermodCanvasService(store, {
+      designRoot: root,
+      runExportStep: async (request) => ({
+        passed: true,
+        tool: 'thor_export_step',
+        library_version: 'hermod-thor-export-step@0.1.0',
+        errors: [],
+        evidence: [],
+        details: { resolvedOutputPath: request.outputPath, bytes: 10 },
+      }),
+    })
+    const canvas = service.open({
+      stage: 'proposal',
+      contract: {
+        requirement: {
+          name: 'Dispatch STEP',
+          useCase: 'Temperature monitoring over USB 5 V.',
+          power: 'USB 5 V',
+        },
+        boardPath: '/designs/board.kicad_pcb',
+      },
+    })
+
+    const dispatched = await dispatchCanvas(service, 'design.generate', {
+      canvasId: canvas.id,
+      artifact: 'step',
+    })
+    expect(dispatched.ok).toBe(true)
+    if (!dispatched.ok) return
+    expect(dispatched.value).toMatchObject({
+      stepPath: join(root, canvas.id, 'board.step'),
+      spec: { version: 'hermod-design-spec@0.1.0' },
+      generation: { passed: true },
+    })
+    rmSync(root, { recursive: true, force: true })
+  })
+
   it('rejects an unknown design artifact before calling an executor', async () => {
     const store = makeStore()
     let called = 0

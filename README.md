@@ -17,7 +17,7 @@ Hermod's orchestration and gate plugin: it maintains the design-stage state mach
 ## Current status (Milestone 25-B: schematic materialization)
 
 - DSH/Cordis plugin skeleton: `name = 'hermod-heimdall'`, `inject = ['tools']`
-- 8 tools: `hermod_advance_stage`, `hermod_check_cross_domain`, `hermod_generate_design_spec`, `hermod_generate_design`, `hermod_get_canvas`, `hermod_resolve_decision`, `hermod_resolve_canvas`, `hermod_revise_proposal`
+- 10 tools: `hermod_advance_stage`, `hermod_check_cross_domain`, `hermod_generate_design_spec`, `hermod_generate_design`, `hermod_generate_board`, `hermod_generate_step`, `hermod_get_canvas`, `hermod_resolve_decision`, `hermod_resolve_canvas`, `hermod_revise_proposal`
 - Cross-domain consistency gate (M19-A): once contract fields are complete, the `cross_domain` stage performs deterministic checks on the design tree's explicit `provides` / `interface` / `depends` connections — port direction, port type, power-rail voltage (source `voltageOut` vs. target `voltageMin`/`voltageMax`, 0.05 V tolerance), data protocol (specific ports and selection `interfaces` must both support it) — and compares the contract `powerBudget` peak current against the largest `currentMax` of bound power selections. Conflicts generate CCS decision nodes (`interfaces.<edgeId>`) and `Critical` hotspots and block stage advancement; when a selection snapshot is missing or ports are absent it only records "not checked" and never guesses. The check does not parse natural language and does not access the network.
 - Firmware pin consistency (M19-A2): `hermod.firmware.json` adds optional `mcuRef` and `pins[]{pin,net,function?}`; when `pins[]` is declared, `firmware.check` reads the contract `schematicPath`, calls Thor's schematic-exported `pins[]`, filters MCU pins by `mcuRef` and compares nets one by one. Error codes `FIRMWARE_MCU_MISSING`/`FIRMWARE_PIN_DUPLICATE`/`FIRMWARE_PIN_MISSING`/`FIRMWARE_PIN_NET_MISMATCH`/`FIRMWARE_SCHEMATIC_MISSING`/`FIRMWARE_SCHEMATIC_UNAVAILABLE`; results carry `pinCheck{mcuRef,declared,matched,mismatched,missing,unused}`. Deterministic comparison only; no build is executed.
 - Simulated supplier quotes (M19-B1): `quotes.refresh` calls Mimir's supplier adapter (currently a deterministic simulator) for bound primary selections, writes quotes into `DesignSelection.offers`, and the existing BOM rules recompute stock/MOQ/lead-time risk. Supports the `normal`/`shortage`/`price-spike`/`long-lead`/`no-offer` scenarios; a missing adapter returns `CANVAS_QUOTES_UNAVAILABLE`, and invalid payloads or call failures also return structured errors without writing a revision. The live LCSC API adapter will replace it once credentials are configured; the protocol stays the same.
@@ -77,6 +77,7 @@ DSH plugins are Cordis plugins (`apply(ctx, config)`); model-visible tools are r
 | `hermod_generate_design_spec` | Compiles a requirement into a deterministic design specification (blocks, selection types, power tree, interfaces, mechanical envelope, firmware target, artifact plan and gaps); read-only |
 | `hermod_generate_design` | Materializes the design spec into a real KiCad schematic through Thor, runs ERC, writes `schematicPath` and reopens `Draft`; rejects required gaps before calling the executor |
 | `hermod_generate_board` | Materializes the same spec into a real two-layer KiCad PCB through Thor, runs DRC, writes `boardPath` and reopens `Draft`; unconnected or error-level DRC fails the tool |
+| `hermod_generate_step` | Exports the generated board as STEP through Thor, writes `stepPath` and reopens `Draft`; fails when `boardPath` is missing or STEP export fails |
 | `hermod_get_canvas` | Reads the canvas: state, contract, decision nodes, answers, risk hotspots |
 | `hermod_resolve_decision` | Records an engineer's choice: `optionId` / `freeText` / `fieldValue`, optionally written back into the contract |
 | `hermod_resolve_canvas` | Runs `accept` / `reject` on a `Proposed` canvas |
@@ -130,6 +131,10 @@ The `hermod_generate_design_spec` tool and the authenticated `design.spec` RPC e
 ## PCB materialization (M25-C)
 
 `hermod_generate_board` and the `design.generate` RPC with `artifact: "board"` reuse the same compiled specification. Thor writes `$DSH_HOME/hermod-designs/<canvas>/board.kicad_pcb` with scaffold placement and simplified two-layer routing, then validates it with real DRC. Only a passing envelope writes `contract.boardPath` and `contract.design.board{path,generatedAt,tool,library_version,componentCount,netCount,trackCount,viaCount,drc}`, returns the canvas to `Draft` through CAS and emits `revised`. Error-level violations or unconnected items fail with `CANVAS_BOARD_GENERATION_FAILED`; incomplete specifications and missing Thor remain `CANVAS_DESIGN_INCOMPLETE` / `CANVAS_DESIGN_UNAVAILABLE`, and none of them move the revision. Schematic and board metadata coexist under `contract.design`, each with its own timestamp. The workspace marks the PCB artifact `ready` from `design.board.drc.passed` and removes the repeated generation action. Installed-state verification: the same canvas generated a 13,456 B board with 7 components / 5 nets / 27 tracks / 22 vias; real DRC returned 0 errors / 0 unconnected / 7 footprint-library warnings, revision moved to 3 `Draft`, and the workspace showed both schematic and PCB as `ready`.
+
+## STEP materialization (M25-D)
+
+`hermod_generate_step` and `design.generate` with `artifact: "step"` reuse `contract.boardPath`: Thor runs `kicad-cli pcb export step`, and only a passing envelope writes `contract.stepPath` plus `contract.design.step{path,generatedAt,tool,library_version,bytes}`, returns the canvas to `Draft` through CAS and emits `revised`. Thor now returns an absolute `resolvedOutputPath` and the file size, so the path remains valid regardless of the DSH working directory. A missing board returns `CANVAS_DESIGN_INCOMPLETE`, missing Thor returns `CANVAS_DESIGN_UNAVAILABLE`, and export failures return `CANVAS_STEP_GENERATION_FAILED`; none change the revision. The existing mechanical gate consumes `stepPath` through Magni `magni_geometry_check`, and the workspace marks the STEP artifact `ready` from `design.step`. Installed-state verification: a 42,634 B STEP with a 230.54 × 72.16 × 1.52 mm BRep bounding box passed containment against a containing test enclosure with CadQuery 2.8.0; against the requirement’s 120 × 80 × 30 mm envelope the scaffold board reports `OUT_OF_ENCLOSURE`, which is the next layout task.
 
 ## Cross-domain consistency check (M19-A)
 
@@ -344,7 +349,7 @@ pnpm test
 pnpm build
 ```
 
-Test coverage: state machine, contract write-back, decision answering, accept/reject, duplicate-gate deduplication, downstream preview, Mimir recommendation write-back, event publishing, the real `defineTool` execution path, plus manufacturing package normalization/readiness checks/file loss, DFM normalization/failure blocking, handoff manifest checksums, simulated board house quote determinism/scenarios/invalid input, simulated ordering and receipt persistence, not-ready and adapter-failure branches, post-upgrade selection review keep/switch/defer/constraint failure and workspace attribution, batch reviews, batch undo, switch undo, history parsing, cross-canvas comparison and replay plan/apply/skip reasons/no-op/CAS, design spec compilation, schematic/PCB generation, per-artifact timestamps and workspace readiness (215 tests).
+Test coverage: state machine, contract write-back, decision answering, accept/reject, duplicate-gate deduplication, downstream preview, Mimir recommendation write-back, event publishing, the real `defineTool` execution path, plus manufacturing package normalization/readiness checks/file loss, DFM normalization/failure blocking, handoff manifest checksums, simulated board house quote determinism/scenarios/invalid input, simulated ordering and receipt persistence, not-ready and adapter-failure branches, post-upgrade selection review keep/switch/defer/constraint failure and workspace attribution, batch reviews, batch undo, switch undo, history parsing, cross-canvas comparison and replay plan/apply/skip reasons/no-op/CAS, design spec compilation, schematic/PCB/STEP generation, per-artifact timestamps and workspace readiness (222 tests).
 
 ## Mounting locally into DSH
 
@@ -371,7 +376,7 @@ npx @deepseek-ai/dsh@0.2.2-rc.5 --patch /tmp/hermod.cordis.yml --profile web --n
 - `src/cross-domain.ts` — cross-domain consistency pure functions, error codes and CCS options
 - `src/selection-review.ts` — deterministic fields, options and evidence for post-upgrade selection review
 - `src/design-spec.ts` — requirement-to-design specification compiler
-- `src/tools.ts` — the 8 tools and model-visible rendering
+- `src/tools.ts` — the 10 tools and model-visible rendering
 - `src/events.ts` — `hermod/canvas-event` contract
 - `src/config.ts` — Schemastery configuration
 - `tests/` — state machine, gates, CCS integration, real `defineTool` execution path

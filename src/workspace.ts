@@ -433,6 +433,24 @@ function designBoard(
   }
 }
 
+function designStep(
+  contract: Record<string, unknown>,
+): { generatedAt?: string; exported: boolean } | undefined {
+  const design = isRecord(contract.design) ? contract.design : undefined
+  const step = design !== undefined && isRecord(design.step) ? design.step : undefined
+  if (design === undefined || step === undefined) return undefined
+  const generatedAt =
+    typeof step.generatedAt === 'string'
+      ? step.generatedAt
+      : typeof design.generatedAt === 'string'
+        ? design.generatedAt
+        : undefined
+  return {
+    ...(generatedAt === undefined ? {} : { generatedAt }),
+    exported: typeof step.path === 'string' && step.path.trim() !== '',
+  }
+}
+
 function artifactStatus(
   snapshot: CanvasSnapshot,
   kind: WorkspaceArtifactKind,
@@ -485,13 +503,17 @@ function artifactStatus(
       ? designSchematic(snapshot.contract)
       : kind === 'pcb'
         ? designBoard(snapshot.contract)
-        : undefined
+        : kind === 'step'
+          ? designStep(snapshot.contract)
+          : undefined
   const designPassed =
     design === undefined
       ? false
       : 'ercPassed' in design
         ? design.ercPassed
-        : design.drcPassed
+        : 'drcPassed' in design
+          ? design.drcPassed
+          : design.exported
   const failed = record?.passed === false || (report !== undefined && !report.passed)
   if (failed) {
     return {
