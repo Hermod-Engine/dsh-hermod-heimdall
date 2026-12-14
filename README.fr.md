@@ -4,7 +4,7 @@
 
 [English](README.md) · [中文](README.zh.md) · [Français](README.fr.md) · [Docs portal](https://hermod-engine.github.io/.github/)
 
-> Préversion : Hermod 0.1.0 n'est pas encore publié sur npm ; la bêta s'installe à partir d'archives locales.
+> Préversion : Hermod 0.1.0 est publié sur npm (`dsh-hermod@0.1.0` et sept paquets de plugins) ; la bêta peut toujours s'installer à partir d'archives locales.
 
 Plugin d'orchestration et de portes de validation de Hermod : il maintient la machine à états des étapes de conception, valide les contrats d'étape, génère les nœuds de décision CCS et maintient l'état du canevas. Il ne contient aucune logique de conception électronique ou mécanique.
 
