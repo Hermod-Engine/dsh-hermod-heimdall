@@ -2140,6 +2140,75 @@ describe('debug sessions', () => {
     second.dispose()
   })
 
+  it('pushes revision changes to subscriptions for local and external writes', async () => {
+    const path = join(mkdtempSync(join(tmpdir(), 'heimdall-subscribe-')), 'canvases.sqlite')
+    const first = new HermodCanvasService(
+      new CanvasStore({ persistence: new SqliteCanvasPersistence(path) }),
+      { watchIntervalMs: 10 },
+    )
+    const second = new HermodCanvasService(
+      new CanvasStore({ persistence: new SqliteCanvasPersistence(path) }),
+      { watchIntervalMs: 10 },
+    )
+    const canvas = first.open({ stage: 'sourcing' })
+
+    const immediate: number[] = []
+    const immediateSub = first.subscribe(canvas.id, canvas.revision - 1, {
+      onRevision: (result) => immediate.push(result.revision),
+    })
+    expect(immediate).toEqual([canvas.revision])
+    immediateSub.close()
+
+    const received: number[] = []
+    const quiet = first.subscribe(canvas.id, canvas.revision, {
+      onRevision: (result) => received.push(result.revision),
+    })
+    await new Promise((resolve) => setTimeout(resolve, 40))
+    expect(received).toEqual([])
+
+    const revised = first.revise(canvas.id, { note: 'local' })
+    expect(received).toEqual([revised.snapshot.revision])
+    // The same revision is never reported twice.
+    first.sync()
+    expect(received).toEqual([revised.snapshot.revision])
+
+    // External process writes are picked up by the server poll timer.
+    second.sync()
+    second.revise(canvas.id, { note: 'external' })
+    await expect
+      .poll(() => received.at(-1), { timeout: 2000 })
+      .toBe(revised.snapshot.revision + 1)
+
+    quiet.close()
+    const afterClose = first.revise(canvas.id, { note: 'after-close' })
+    expect(afterClose.snapshot.revision).toBe(revised.snapshot.revision + 2)
+    const callsAfterClose = received.length
+
+    // Signal abort and service disposal both close subscriptions.
+    const abortController = new AbortController()
+    let aborted = 0
+    const abortSub = first.subscribe(
+      canvas.id,
+      afterClose.snapshot.revision,
+      { onRevision: () => (aborted += 1) },
+      { signal: abortController.signal },
+    )
+    abortController.abort()
+    first.revise(canvas.id, { note: 'after-abort' })
+    expect(aborted).toBe(0)
+    abortSub.close()
+
+    let closed = 0
+    first.subscribe(canvas.id, afterClose.snapshot.revision + 1, {
+      onRevision: () => undefined,
+      onClose: () => (closed += 1),
+    })
+    first.dispose()
+    expect(closed).toBe(1)
+    expect(received).toHaveLength(callsAfterClose)
+    second.dispose()
+  })
+
   it('syncs external rows and rejects stale writes across processes', async () => {
     const path = join(mkdtempSync(join(tmpdir(), 'heimdall-multiproc-')), 'canvases.sqlite')
     const first = new HermodCanvasService(
@@ -2377,6 +2446,20 @@ describe('debug sessions', () => {
             rows: 2,
             fitsEnvelope: true,
             envelope: { widthMm: 120, depthMm: 80, heightMm: 30 },
+            connectorCount: 1,
+            connectors: [
+              {
+                id: 'J1',
+                reference: 'J1',
+                kind: 'power-input',
+                edge: 'front',
+                positionMm: -16.65,
+                widthMm: 10,
+                depthMm: 10,
+                heightMm: 6,
+                centerMm: [-16.65, -21.08],
+              },
+            ],
             drc: { passed: true, errors: [], warnings: [] },
           },
         }
@@ -2420,6 +2503,17 @@ describe('debug sessions', () => {
         rows: 2,
         fitsEnvelope: true,
         envelope: { widthMm: 120, depthMm: 80, heightMm: 30 },
+        connectorCount: 1,
+        connectors: [
+          {
+            id: 'J1',
+            kind: 'power-input',
+            edge: 'front',
+            positionMm: -16.65,
+            widthMm: 10,
+            heightMm: 6,
+          },
+        ],
         drc: { passed: true },
       },
     })
@@ -2699,7 +2793,27 @@ describe('debug sessions', () => {
       envelope: { min: number[]; max: number[] }
       boardStepPath: string
       outputPath?: string
+      connectors?: {
+        id: string
+        kind?: string
+        edge: string
+        positionMm: number
+        widthMm: number
+        heightMm: number
+      }[]
     }[] = []
+    const OPENING = {
+      id: 'J1',
+      kind: 'power-input',
+      edge: 'front',
+      positionMm: -16.65,
+      widthMm: 12,
+      heightMm: 4,
+      zMinMm: 1.52,
+      zMaxMm: 5.52,
+      min: [-22.65, -35.08, 1.52],
+      max: [-10.65, -33.08, 5.52],
+    }
     const service = new HermodCanvasService(store, {
       designRoot: root,
       runGenerateEnclosure: async (request) => {
@@ -2720,6 +2834,8 @@ describe('debug sessions', () => {
             floorThicknessMm: 2,
             supportCount: 4,
             supports: [{ id: 'support-1', x: -31.16, y: -25.08 }],
+            openingCount: 1,
+            openings: [OPENING],
             fitsEnvelope: true,
             bytes: 45592,
           },
@@ -2737,6 +2853,23 @@ describe('debug sessions', () => {
           interfaces: 'I2C',
         },
         stepPath: '/designs/board.step',
+        design: {
+          board: {
+            connectors: [
+              {
+                id: 'J1',
+                kind: 'power-input',
+                edge: 'front',
+                positionMm: -16.65,
+                widthMm: 10,
+                heightMm: 6,
+              },
+              { id: '', edge: 'front', positionMm: 0, widthMm: 10, heightMm: 6 },
+              { id: 'BAD', edge: 'top', positionMm: 0, widthMm: 10, heightMm: 6 },
+              { id: 'J1', edge: 'back', positionMm: 0, widthMm: 10, heightMm: 6 },
+            ],
+          },
+        },
       },
     })
 
@@ -2744,6 +2877,16 @@ describe('debug sessions', () => {
     expect(seen).toHaveLength(1)
     expect(seen[0]?.boardStepPath).toBe('/designs/board.step')
     expect(seen[0]?.envelope).toEqual({ min: [-60, -40, -15], max: [60, 40, 15] })
+    expect(seen[0]?.connectors).toEqual([
+      {
+        id: 'J1',
+        kind: 'power-input',
+        edge: 'front',
+        positionMm: -16.65,
+        widthMm: 10,
+        heightMm: 6,
+      },
+    ])
     expect(seen[0]?.outputPath).toBe(join(root, canvas.id, 'enclosure.step'))
     expect(outcome.enclosurePath).toBe(seen[0]?.outputPath)
     expect(outcome.generation.passed).toBe(true)
@@ -2755,6 +2898,8 @@ describe('debug sessions', () => {
       interior: { min: [-39.16, -33.08, -3], max: [39.16, 33.08, 5.52] },
       wallThicknessMm: 2,
       supportCount: 4,
+      openingCount: 1,
+      openings: [OPENING],
       fitsEnvelope: true,
       bytes: 45592,
       tool: 'magni_generate_enclosure',
@@ -2766,6 +2911,8 @@ describe('debug sessions', () => {
         interior: { min: [-39.16, -33.08, -3], max: [39.16, 33.08, 5.52] },
         wallThicknessMm: 2,
         supportCount: 4,
+        openingCount: 1,
+        openings: [OPENING],
       },
     })
     rmSync(root, { recursive: true, force: true })

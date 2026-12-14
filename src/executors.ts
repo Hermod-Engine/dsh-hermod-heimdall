@@ -270,6 +270,15 @@ export interface MechanicalServiceLike {
       supportDiameterMm?: number
       supportHeightMm?: number
       supportInsetMm?: number
+      connectors?: {
+        id: string
+        kind?: string
+        edge: 'left' | 'right' | 'front' | 'back'
+        positionMm: number
+        widthMm: number
+        heightMm: number
+      }[]
+      openingMarginMm?: number
     },
     signal: AbortSignal,
   ): Promise<unknown>

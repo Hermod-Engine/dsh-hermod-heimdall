@@ -1048,11 +1048,23 @@ export type CanvasGenerateFirmwareRunner = (
   signal: AbortSignal,
 ) => Promise<unknown>
 
+/** Connector descriptor forwarded from the generated board to the enclosure. */
+export interface BoardConnectorDescriptor {
+  id: string
+  kind?: string
+  edge: 'left' | 'right' | 'front' | 'back'
+  positionMm: number
+  widthMm: number
+  heightMm: number
+}
+
 export type CanvasGenerateEnclosureRunner = (
   request: {
     envelope: { min: number[]; max: number[] }
     boardStepPath: string
     outputPath?: string
+    connectors?: BoardConnectorDescriptor[]
+    openingMarginMm?: number
   },
   signal: AbortSignal,
 ) => Promise<unknown>
@@ -1083,6 +1095,20 @@ export interface CanvasWatchResult {
   state: CanvasSnapshot['state']
   stage: CanvasSnapshot['stage']
   updatedAt: string
+}
+
+/** Callbacks for a server-push canvas revision subscription. */
+export interface CanvasSubscriptionHandlers {
+  /** Called once for the current revision when it differs from `since`, then once per change. */
+  onRevision(result: CanvasWatchResult): void
+  /** Called when the service disposes while the subscription is still open. */
+  onClose?(): void
+}
+
+/** Handle for a server-push canvas revision subscription. */
+export interface CanvasSubscription {
+  /** Stop receiving revisions; idempotent. */
+  close(): void
 }
 
 /** Read-only Mimir recommendation metrics wired by Heimdall's plugin entry. */
@@ -1140,6 +1166,17 @@ export interface CanvasService {
     since: number,
     options?: { timeoutMs?: number; signal?: AbortSignal },
   ): Promise<CanvasWatchResult>
+  /**
+   * Push revision changes until the returned handle is closed or the signal
+   * aborts. Reports the current revision immediately when it differs from
+   * `since`, then once per change. Never mutates revision or emits events.
+   */
+  subscribe(
+    canvasId: string,
+    since: number,
+    handlers: CanvasSubscriptionHandlers,
+    options?: { signal?: AbortSignal },
+  ): CanvasSubscription
   open(input: CanvasOpenInput): CanvasSnapshot
   /** Generate or replace the engineering suggestion tree from the proposal. */
   proposeTree(
@@ -1474,6 +1511,73 @@ interface CanvasWatcher {
   abort: (() => void) | undefined
 }
 
+interface CanvasSubscriptionRecord {
+  canvasId: string
+  since: number
+  handlers: CanvasSubscriptionHandlers
+  closed: boolean
+  detach: (() => void) | undefined
+}
+
+const CONNECTOR_EDGES = ['left', 'right', 'front', 'back'] as const
+
+/** Defensively parse connector descriptors stored on the generated board. */
+function normalizeBoardConnectors(value: unknown): BoardConnectorDescriptor[] {
+  if (!Array.isArray(value)) return []
+  const connectors: BoardConnectorDescriptor[] = []
+  const seen = new Set<string>()
+  for (const entry of value) {
+    if (!isJsonObject(entry)) continue
+    if (typeof entry.id !== 'string' || entry.id.trim() === '') continue
+    const id = entry.id.trim()
+    if (seen.has(id)) continue
+    const edge = entry.edge
+    if (
+      typeof edge !== 'string' ||
+      !(CONNECTOR_EDGES as readonly string[]).includes(edge)
+    ) {
+      continue
+    }
+    const positionMm = entry.positionMm
+    const widthMm = entry.widthMm
+    const heightMm = entry.heightMm
+    if (
+      typeof positionMm !== 'number' ||
+      !Number.isFinite(positionMm) ||
+      typeof widthMm !== 'number' ||
+      !Number.isFinite(widthMm) ||
+      widthMm <= 0 ||
+      typeof heightMm !== 'number' ||
+      !Number.isFinite(heightMm) ||
+      heightMm <= 0
+    ) {
+      continue
+    }
+    seen.add(id)
+    connectors.push({
+      id,
+      ...(typeof entry.kind === 'string' && entry.kind.trim() !== ''
+        ? { kind: entry.kind.trim() }
+        : {}),
+      edge: edge as BoardConnectorDescriptor['edge'],
+      positionMm,
+      widthMm,
+      heightMm,
+    })
+  }
+  return connectors
+}
+
+function boardConnectorsFromContract(
+  contract: Record<string, JsonValue>,
+): BoardConnectorDescriptor[] {
+  const design = contract.design
+  if (!isJsonObject(design)) return []
+  const board = design.board
+  if (!isJsonObject(board)) return []
+  return normalizeBoardConnectors(board.connectors)
+}
+
 export class HermodCanvasService implements CanvasService {
   readonly #store: CanvasStore
   readonly #onEvent: ((event: HermodCanvasEvent) => void) | undefined
@@ -1500,6 +1604,7 @@ export class HermodCanvasService implements CanvasService {
   readonly #watchIntervalMs: number
   readonly #designRoot: string
   readonly #watchers = new Set<CanvasWatcher>()
+  readonly #subscriptions = new Set<CanvasSubscriptionRecord>()
   #watchTimer: ReturnType<typeof setInterval> | undefined
 
   constructor(store: CanvasStore, options: CanvasServiceOptions = {}) {
@@ -1709,6 +1814,65 @@ export class HermodCanvasService implements CanvasService {
     })
   }
 
+  subscribe(
+    canvasId: string,
+    since: number,
+    handlers: CanvasSubscriptionHandlers,
+    options: { signal?: AbortSignal } = {},
+  ): CanvasSubscription {
+    const record: CanvasSubscriptionRecord = {
+      canvasId,
+      since,
+      handlers,
+      closed: false,
+      detach: undefined,
+    }
+    if (options.signal?.aborted === true) {
+      record.closed = true
+      return { close: () => undefined }
+    }
+    if (options.signal !== undefined) {
+      const signal = options.signal
+      const abort = (): void => this.#closeSubscription(record, false)
+      signal.addEventListener('abort', abort, { once: true })
+      record.detach = () => signal.removeEventListener('abort', abort)
+    }
+    this.#subscriptions.add(record)
+    this.#startWatchTimer()
+    const immediate = this.#watchResult(canvasId, since)
+    if (immediate.revision !== since) {
+      record.since = immediate.revision
+      this.#deliverRevision(record, immediate)
+    }
+    return { close: () => this.#closeSubscription(record, false) }
+  }
+
+  #closeSubscription(record: CanvasSubscriptionRecord, notify: boolean): void {
+    if (record.closed) return
+    record.closed = true
+    record.detach?.()
+    record.detach = undefined
+    this.#subscriptions.delete(record)
+    if (notify) {
+      try {
+        record.handlers.onClose?.()
+      } catch {
+        // A closed stream must not break plugin disposal.
+      }
+    }
+    this.#stopWatchTimerIfIdle()
+  }
+
+  #deliverRevision(record: CanvasSubscriptionRecord, result: CanvasWatchResult): void {
+    if (record.closed) return
+    try {
+      record.handlers.onRevision(result)
+    } catch {
+      // A failed listener (for example a dead SSE response) is closed.
+      this.#closeSubscription(record, false)
+    }
+  }
+
   #watchResult(canvasId: string, since: number, changed?: boolean): CanvasWatchResult {
     try {
       const canvas = this.#store.get(canvasId)
@@ -1745,16 +1909,30 @@ export class HermodCanvasService implements CanvasService {
   }
 
   #stopWatchTimerIfIdle(): void {
-    if (this.#watchers.size > 0 || this.#watchTimer === undefined) return
+    if (
+      this.#watchers.size > 0 ||
+      this.#subscriptions.size > 0 ||
+      this.#watchTimer === undefined
+    ) {
+      return
+    }
     clearInterval(this.#watchTimer)
     this.#watchTimer = undefined
   }
 
   #checkWatchers(): void {
-    if (this.#watchers.size === 0) return
+    if (this.#watchers.size === 0 && this.#subscriptions.size === 0) return
     for (const watcher of [...this.#watchers]) {
       const result = this.#watchResult(watcher.canvasId, watcher.since)
       if (result.revision !== watcher.since) watcher.resolve(result)
+    }
+    for (const subscription of [...this.#subscriptions]) {
+      if (subscription.closed) continue
+      const result = this.#watchResult(subscription.canvasId, subscription.since)
+      if (result.revision !== subscription.since) {
+        subscription.since = result.revision
+        this.#deliverRevision(subscription, result)
+      }
     }
   }
 
@@ -1766,6 +1944,9 @@ export class HermodCanvasService implements CanvasService {
     }
     for (const watcher of [...this.#watchers]) {
       watcher.resolve(this.#watchResult(watcher.canvasId, watcher.since, false))
+    }
+    for (const subscription of [...this.#subscriptions]) {
+      this.#closeSubscription(subscription, true)
     }
   }
 
@@ -1969,6 +2150,7 @@ export class HermodCanvasService implements CanvasService {
       typeof generation.details.boardPath === 'string'
         ? generation.details.boardPath
         : outputPath
+    const boardConnectors = normalizeBoardConnectors(generation.details.connectors)
     const generatedAt = new Date().toISOString()
     const snapshot = this.#store.setContract(
       canvasId,
@@ -2015,6 +2197,15 @@ export class HermodCanvasService implements CanvasService {
                 ? generation.details.fitsEnvelope
                 : null,
             envelope: generation.details.envelope ?? null,
+            connectorCount: boardConnectors.length,
+            connectors: boardConnectors.map((entry) => ({
+              id: entry.id,
+              ...(entry.kind === undefined ? {} : { kind: entry.kind }),
+              edge: entry.edge,
+              positionMm: entry.positionMm,
+              widthMm: entry.widthMm,
+              heightMm: entry.heightMm,
+            })) as unknown as JsonValue,
             drc: generation.details.drc ?? null,
           },
         },
@@ -2145,6 +2336,7 @@ export class HermodCanvasService implements CanvasService {
     const outputPath =
       input.outputPath ?? join(this.#designRoot, safeCanvasId, 'enclosure.step')
 
+    const connectors = boardConnectorsFromContract(canvas.contract)
     let raw: unknown
     try {
       raw = await this.#runGenerateEnclosure(
@@ -2152,6 +2344,7 @@ export class HermodCanvasService implements CanvasService {
           envelope: { min: [...envelope.min], max: [...envelope.max] },
           boardStepPath: stepPath,
           outputPath,
+          ...(connectors.length === 0 ? {} : { connectors }),
         },
         signal ?? new AbortController().signal,
       )
@@ -2203,6 +2396,9 @@ export class HermodCanvasService implements CanvasService {
         ? generation.details.enclosurePath
         : outputPath
     const generatedAt = new Date().toISOString()
+    const openings = Array.isArray(generation.details.openings)
+      ? generation.details.openings
+      : []
     const enclosure = {
       path: resolved,
       interior,
@@ -2213,6 +2409,8 @@ export class HermodCanvasService implements CanvasService {
       floorThicknessMm: generation.details.floorThicknessMm ?? null,
       supportCount: generation.details.supportCount ?? null,
       supports: generation.details.supports ?? [],
+      openingCount: openings.length,
+      openings,
       fitsEnvelope: generation.details.fitsEnvelope === true,
       bytes:
         typeof generation.details.bytes === 'number' ? generation.details.bytes : null,
@@ -2235,6 +2433,8 @@ export class HermodCanvasService implements CanvasService {
             clearanceMm: enclosure.clearanceMm,
             floorThicknessMm: enclosure.floorThicknessMm,
             supportCount: enclosure.supportCount,
+            openingCount: enclosure.openingCount,
+            openings: enclosure.openings,
             fitsEnvelope: enclosure.fitsEnvelope,
             bytes: enclosure.bytes,
             generatedAt,

@@ -37,7 +37,7 @@ Hermod 的编排与门禁插件：维护设计阶段状态机、校验阶段契�
 - 诊断包：`canvas.diagnostics` 本地组装画布快照、工程图投影、画布列表、运行时信息、最近 200 条指标、Kvasir 留痕与 `hermodKnowledge.recommendationStats`（Mimir 缺失时为 `null`），返回 `{filename,bundle}` 供画布下载；纯读，不改 revision
 - 共享存储（M23-A）：`canvasBackend: 'file' | 'sqlite'`（默认 `file`）与 `canvasDatabasePath`（默认 `$DSH_HOME/hermod-canvases.sqlite`）。SQLite 后端使用 Node 内置 `node:sqlite`，每个画布一行（`id/revision/state/stage/updated_at/snapshot`），每次变更在 `BEGIN IMMEDIATE` 事务中重写，WAL + `busy_timeout=5000`；初始化失败返回 `CANVAS_STORE_INVALID` 并降级为内存模式，不覆盖未知文件。`CanvasStore` 的 revision CAS 与状态机不因后端改变；JSON 文件模式保留 `.bak` 与原子写入。决策见 `.github/docs/adr/0001-shared-canvas-sqlite.zh.md`。单身份共享（M23-B）：DSH 0.2.2-rc.5 仅提供 `owner` principal，所有已认证客户端共享同一 SQLite 画布；画布客户端轮询 `canvas.list` 自动同步 revision，actor 归属与成员权限留待后续
 - 迁移与备份（M23-C）：`scripts/migrate-store.mjs --source <hermod-canvases.json> --db <db.sqlite> [--dry-run] [--force] [--json]` 把 JSON 画布导入 SQLite（写入后逐画布校验，源文件不动）；`scripts/backup-store.mjs --db <db.sqlite> --out <backup.sqlite> [--force] [--json]` 用 `VACUUM INTO` 生成并读回校验备份。正常保存只 upsert、不删除未见画布。多进程写协调（M23-D）：SQLite `save` 使用按行 CAS（`UPDATE ... WHERE id = ? AND revision = ?`，新行 INSERT），冲突整批回滚并抛 `CanvasCasConflictError`，`CanvasStore` 重新加载权威快照后返回 `CANVAS_REVISION_CONFLICT`；`dispatchCanvas` 在每个请求前调用 `syncFromPersistence()` 采纳其他进程的更高 revision。JSON 文件后端仍为单进程
-- 变更推送（M23-E）：`watch({canvasId, since, timeoutMs?})` 是只读长轮询端点，本地写入通过事件唤醒、外部 revision 由服务端按 `watchIntervalMs`（默认 1000 ms）检测；revision 变化立即返回 `{changed:true, revision, state, stage, updatedAt}`，超时返回 `changed:false`，不写 revision、不发事件。画布改用该端点替换 5 秒轮询；插件卸载时 `dispose()` 清理计时器并唤醒等待者。
+- 变更推送（M23-E / M30）：`subscribe(canvasId, since, handlers)` 向持久订阅者推送 revision，需认证的 SSE 端点 `GET /hermod/events?canvasId=<id>&since=<revision>` 流式发送与 `canvas.watch` 载荷相同的 `revision` 事件（每 15 秒 `: ping` 心跳；客户端断开或插件卸载时关闭流）。本地写入通过事件唤醒订阅者，外部 revision 由服务端按 `watchIntervalMs`（默认 1000 ms）检测。`watch({canvasId, since, timeoutMs?})` 保留为只读长轮询兼容端点：revision 变化立即返回 `{changed:true, revision, state, stage, updatedAt}`，超时返回 `changed:false`，均不写 revision、不发事件。画布优先 SSE，失败回退 `canvas.watch`；插件卸载时 `dispose()` 清理计时器、关闭订阅并唤醒等待者。
 
 ## 固件构建（M22-B）
 
@@ -142,11 +142,11 @@ interface CanvasSnapshot {
 
 ## 外壳物化（M25-F）
 
-`hermod_generate_enclosure` 与 `design.generate` 的 `artifact: "enclosure"` 要求 `contract.stepPath` 与已编译的机械包络。Heimdall 用真实板 STEP 与包络调用 Magni `generateEnclosure`；成功后写入 `contract.enclosure{path,interior,outer,envelope,wallThicknessMm,clearanceMm,floorThicknessMm,supportCount,supports,fitsEnvelope,bytes,generatedAt,tool,library_version}` 与 `contract.design.enclosure`，经 CAS 打回 `Draft` 并发出 `revised`。生成的 `interior` 写入 `contract.enclosure`，现有机械门禁的 `magni_geometry_check` 无需改动即可按生成的腔体做容纳检查。
+`hermod_generate_enclosure` 与 `design.generate` 的 `artifact: "enclosure"` 要求 `contract.stepPath` 与已编译的机械包络。Heimdall 将板生成写入的 `contract.design.board.connectors` 归一化后在调用 Magni `generateEnclosure` 时透传（连同真实板 STEP 与包络）；成功后写入 `contract.enclosure{path,interior,outer,envelope,wallThicknessMm,clearanceMm,floorThicknessMm,supportCount,supports,openingCount,openings,fitsEnvelope,bytes,generatedAt,tool,library_version}` 与 `contract.design.enclosure`，经 CAS 打回 `Draft` 并发出 `revised`。生成的 `interior` 写入 `contract.enclosure`，现有机械门禁的 `magni_geometry_check` 无需改动即可按生成的腔体做容纳检查。
 
 错误码：`CANVAS_ENCLOSURE_GENERATION_FAILED`（执行器失败）、`CANVAS_ENCLOSURE_ENVELOPE_TOO_SMALL`（外壳放不进需求包络）、`CANVAS_DESIGN_INCOMPLETE`（缺少 `stepPath` 或包络）、`CANVAS_DESIGN_UNAVAILABLE`（Magni 缺失）。均不改变 revision、不写外壳路径。
 
-workspace 新增固定产物 `enclosure`（源 `stepPath`，状态由 `design.enclosure` 派生）；存在 STEP 时提供 `generate-enclosure` 下一动作；`contract.enclosure` 字段提示现在归到该产物。画布 Inspector 的设计标签新增「生成外壳」（无 `stepPath` 时禁用），显示路径、壁厚、支撑数、包络适配与字节数。
+workspace 新增固定产物 `enclosure`（源 `stepPath`，状态由 `design.enclosure` 派生）；存在 STEP 时提供 `generate-enclosure` 下一动作；`contract.enclosure` 字段提示现在归到该产物。画布 Inspector 的设计标签新增「生成外壳」（无 `stepPath` 时禁用），显示路径、壁厚、支撑数、包络适配、连接器开孔（「连接器开孔 J1 · front 12×4 mm」）与字节数。
 
 安装态验证：120 × 80 × 30 mm 包络内、70.32 × 58.16 × 1.52 mm 板 STEP 生成 45,592 B 开放顶外壳（2 mm 壁、4 支撑、腔体 78.32 × 66.16 × 8.52 mm），CadQuery 2.8.0 容纳检查通过，revision 2 `Draft`；30 × 20 × 10 mm 包络返回 `CANVAS_ENCLOSURE_ENVELOPE_TOO_SMALL` 与所需 82.32 × 70.16 × 10.52 mm。
 
@@ -377,7 +377,7 @@ pnpm test
 pnpm build
 ```
 
-测试覆盖：状态机、契约写回、决策解答、接受/拒绝、重复门禁去重、下游预览、Mimir 推荐写回、事件发布、真实 `defineTool` 执行链路，以及制造包归一化/就绪检查/文件丢失、DFM 归一化/失败阻断、交付清单校验和、模拟板厂报价确定性/场景/非法输入、模拟下单与回执持久化、未就绪与适配器失败分支、升级后选型复核的保留/切换/暂缓/约束失败与 workspace 归属、批量复核、批量撤销、撤销切换、历史解析、跨画布对比与回放计划/应用/跳过原因/无操作/CAS、设计规格编译、原理图/PCB/STEP 生成、外壳生成 + 过小映射 + workspace 产物、固件工程生成 + 清单/构建接线 + native 目标 + 失败映射、包络感知布局、过小包络映射、逐产物时间戳与 workspace 就绪度（237 个测试）。
+测试覆盖：状态机、契约写回、决策解答、接受/拒绝、重复门禁去重、下游预览、Mimir 推荐写回、事件发布、真实 `defineTool` 执行链路，以及制造包归一化/就绪检查/文件丢失、DFM 归一化/失败阻断、交付清单校验和、模拟板厂报价确定性/场景/非法输入、模拟下单与回执持久化、未就绪与适配器失败分支、升级后选型复核的保留/切换/暂缓/约束失败与 workspace 归属、批量复核、批量撤销、撤销切换、历史解析、跨画布对比与回放计划/应用/跳过原因/无操作/CAS、设计规格编译、原理图/PCB/STEP 生成、外壳生成 + 连接器透传/开孔写回 + 过小映射 + workspace 产物、固件工程生成 + 清单/构建接线 + native 目标 + 失败映射、包络感知布局、过小包络映射、逐产物时间戳与 workspace 就绪度（243 个测试）。
 
 ## 本地挂载到 DSH
 
