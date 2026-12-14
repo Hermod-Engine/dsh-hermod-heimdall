@@ -2446,6 +2446,13 @@ describe('debug sessions', () => {
             rows: 2,
             fitsEnvelope: true,
             envelope: { widthMm: 120, depthMm: 80, heightMm: 30 },
+            routingMetrics: {
+              hpwlMm: 220.16,
+              riserLengthMm: 424.9,
+              busLengthMm: 172.16,
+              totalTrackLengthMm: 597.06,
+            },
+            laneOrder: ['+3V3', 'GND', 'VIN', 'SCL', 'SDA'],
             connectorCount: 1,
             connectors: [
               {
@@ -2503,6 +2510,13 @@ describe('debug sessions', () => {
         rows: 2,
         fitsEnvelope: true,
         envelope: { widthMm: 120, depthMm: 80, heightMm: 30 },
+        routingMetrics: {
+          hpwlMm: 220.16,
+          riserLengthMm: 424.9,
+          busLengthMm: 172.16,
+          totalTrackLengthMm: 597.06,
+        },
+        laneOrder: ['+3V3', 'GND', 'VIN', 'SCL', 'SDA'],
         connectorCount: 1,
         connectors: [
           {

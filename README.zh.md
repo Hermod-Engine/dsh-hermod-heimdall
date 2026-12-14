@@ -140,6 +140,8 @@ interface CanvasSnapshot {
 
 `generateBoard` 把编译后的 `mechanical.envelope` 传给 Thor；Thor 在存在包络时选择确定性网格，无包络时保持原单行布局。`contract.design.board` 在原有计数与 DRC 证据之外记录 `placement`、`columns`、`rows`、`fitsEnvelope` 与解析后的 `envelope`。无网格可容纳时，Heimdall 把执行器的 `BOARD_ENVELOPE_TOO_SMALL` 映射为 `CANVAS_BOARD_ENVELOPE_TOO_SMALL`，不改变 revision 与 `boardPath`。安装态验证：120 × 80 × 30 mm 需求生成 4 × 2 网格、板框 70.32 × 58.16 mm，DRC 0 error / 0 未连接，STEP 包围盒 70.32 × 58.16 × 1.52 mm；机械门禁按需求包络以 CadQuery 2.8.0 通过，画布推进到 `Proposed`。
 
+`generateBoard` 还把 Thor 的 `routingMetrics{hpwlMm,riserLengthMm,busLengthMm,totalTrackLengthMm}` 与 `laneOrder` 存入 `contract.design.board`（缺失时为 `null`）。原理图与板生成包含去耦电容 `C1`（100 nF，逻辑轨）与 `C2`（1 uF，输入轨）；安装态验证生成 4 × 2 网格、8 元件 / 27 条走线 / 22 个过孔的板（67.84 × 58.16 mm，HPWL 220.16 mm，通道顺序 `+3V3 → GND → VIN → SCL → SDA`），DRC 0 error，STEP 42,367 B，60,755 B 外壳带 J1 前侧开孔，机械门禁通过（`Proposed`、revision 8）。
+
 ## 外壳物化（M25-F）
 
 `hermod_generate_enclosure` 与 `design.generate` 的 `artifact: "enclosure"` 要求 `contract.stepPath` 与已编译的机械包络。Heimdall 将板生成写入的 `contract.design.board.connectors` 归一化后在调用 Magni `generateEnclosure` 时透传（连同真实板 STEP 与包络）；成功后写入 `contract.enclosure{path,interior,outer,envelope,wallThicknessMm,clearanceMm,floorThicknessMm,supportCount,supports,openingCount,openings,fitsEnvelope,bytes,generatedAt,tool,library_version}` 与 `contract.design.enclosure`，经 CAS 打回 `Draft` 并发出 `revised`。生成的 `interior` 写入 `contract.enclosure`，现有机械门禁的 `magni_geometry_check` 无需改动即可按生成的腔体做容纳检查。

@@ -2197,6 +2197,17 @@ export class HermodCanvasService implements CanvasService {
                 ? generation.details.fitsEnvelope
                 : null,
             envelope: generation.details.envelope ?? null,
+            routingMetrics:
+              generation.details.routingMetrics !== null &&
+              typeof generation.details.routingMetrics === 'object' &&
+              !Array.isArray(generation.details.routingMetrics)
+                ? generation.details.routingMetrics
+                : null,
+            laneOrder:
+              Array.isArray(generation.details.laneOrder) &&
+              generation.details.laneOrder.every((entry) => typeof entry === 'string')
+                ? generation.details.laneOrder
+                : null,
             connectorCount: boardConnectors.length,
             connectors: boardConnectors.map((entry) => ({
               id: entry.id,
