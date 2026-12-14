@@ -1041,6 +1041,7 @@ export type CanvasGenerateFirmwareRunner = (
       language: string
       target: string
       entry: string
+      mcuRef?: string
       pins?: { pin: string; net: string; function?: string }[]
     }
     environment?: string
@@ -2486,6 +2487,11 @@ export class HermodCanvasService implements CanvasService {
     const outputDir =
       input.outputPath ?? join(this.#designRoot, safeCanvasId, 'firmware')
 
+    const schematicReady =
+      typeof canvas.contract.schematicPath === 'string' &&
+      canvas.contract.schematicPath.trim() !== ''
+    const firmwarePinContract =
+      schematicReady && spec.firmware.pins.length > 0 ? spec.firmware.pins : undefined
     let raw: unknown
     try {
       raw = await this.#runGenerateFirmware(
@@ -2495,9 +2501,10 @@ export class HermodCanvasService implements CanvasService {
             language: spec.firmware.language,
             target: spec.firmware.target,
             entry: spec.firmware.entry,
-            ...(spec.firmware.pins.length === 0
+            ...(spec.firmware.mcuRef === null || !schematicReady
               ? {}
-              : { pins: spec.firmware.pins }),
+              : { mcuRef: spec.firmware.mcuRef }),
+            ...(firmwarePinContract === undefined ? {} : { pins: firmwarePinContract }),
           },
         },
         signal ?? new AbortController().signal,
@@ -2614,6 +2621,18 @@ export class HermodCanvasService implements CanvasService {
             pinCount:
               typeof generation.details.pinCount === 'number'
                 ? generation.details.pinCount
+                : null,
+            mcuRef:
+              typeof generation.details.mcuRef === 'string'
+                ? generation.details.mcuRef
+                : null,
+            template:
+              typeof generation.details.template === 'string'
+                ? generation.details.template
+                : null,
+            header:
+              typeof generation.details.header === 'string'
+                ? generation.details.header
                 : null,
             languageAdjusted: generation.details.languageAdjusted === true,
           },

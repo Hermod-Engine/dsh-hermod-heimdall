@@ -88,6 +88,8 @@ export interface DesignSpecFirmware {
   target: string
   entry: string
   mcuBlockId: string | null
+  /** Scaffold MCU reference designator in the generated schematic (U2). */
+  mcuRef: string | null
   pins: { pin: string; net: string; function?: string }[]
   assumptions: string[]
 }
@@ -645,14 +647,26 @@ export function buildDesignSpec(
     assumptions.push('Mounting-hole count is not specified; the mechanical step must confirm it.')
   }
 
+  const logicNet = needsRegulation ? '+3V3' : 'VIN'
+  const firmwarePins: { pin: string; net: string; function?: string }[] = [
+    { pin: '1', net: logicNet, function: 'power.vdd' },
+    { pin: '2', net: 'GND', function: 'power.gnd' },
+  ]
+  if (temperature || humidity || display) {
+    firmwarePins.push(
+      { pin: '3', net: 'SDA', function: 'i2c.sda' },
+      { pin: '4', net: 'SCL', function: 'i2c.scl' },
+    )
+  }
   const firmware: DesignSpecFirmware = {
     language,
     target,
     entry: firmwareEntry(language),
     mcuBlockId: 'mcu',
-    pins: [],
+    mcuRef: 'U2',
+    pins: firmwarePins,
     assumptions: [
-      'Pin assignments are intentionally empty until a concrete MCU selection is bound.',
+      'Pin assignments follow the deterministic schematic scaffold MCU U2; bind a concrete MCU selection before production.',
     ],
   }
 

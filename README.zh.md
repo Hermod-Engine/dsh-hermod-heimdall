@@ -156,6 +156,8 @@ workspace 新增固定产物 `enclosure`（源 `stepPath`，状态由 `design.en
 
 `hermod_generate_firmware` 与 `design.generate` 的 `artifact: "firmware"` 编译需求、拒绝必填规格缺口，并以 `$DSH_HOME/hermod-designs/<canvas>/firmware` 调用 Brokkr `generateFirmware`。Brokkr 写入 PlatformIO 工程与清单；Heimdall 立即运行 `checkFirmwareProject`，清单声明 `pins[]` 时再叠加原理图引脚校验，只有通过的报告才写入：
 
+设计规格现携带脚手架固件引脚契约：`firmware.mcuRef = "U2"`，`firmware.pins` 包含逻辑轨上的引脚 1（有稳压器为 `+3V3`，否则 `VIN`，`power.vdd`）、引脚 2 `GND`（`power.gnd`），以及存在 I2C 总线/传感器/显示时的引脚 3/4 `SDA`/`SCL`（`i2c.sda`/`i2c.scl`）；假设说明这些引脚跟随确定性原理图脚手架，绑定真实 MCU 前需替换。`generateFirmware` 仅在契约携带 `schematicPath` 时向 Brokkr 传递 `mcuRef` 与 `pins`：无原理图的画布仍生成未声明引脚的清单，有原理图时则声明引脚契约并由 `firmware.check` 对真实网表执行引脚匹配。Thor `thor_export_schematic` 会去掉 KiCad 根页网络名的 `/` 前缀，使 `+3V3`/`GND`/`SDA`/`SCL` 可直接比较。`contract.design.firmware` 额外记录 `mcuRef`、`template` 与 `header`。安装态验证：生成的 native 工程（5 个文件、2,086 B、`native-main`、`include/hermod_board.h`）与原理图 4/4 引脚匹配，`firmware.build` 在 497 ms 内产出 `program` 33,496 B，运行后打印目标、4 个引脚映射与 tick 0–2；画布设计标签显示「native · c · 4 引脚 · U2」「native-main · include/hermod_board.h」「U2: 4/4 匹配」，无控制台错误。
+
 - `contract.firmwarePath`（工程目录）；
 - `contract.firmwareCheck`（清单报告）；
 - `contract.firmwareBuild{projectDir, environment}`，让现有 Brokkr 构建动作可直接使用；

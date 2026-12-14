@@ -96,6 +96,13 @@ describe('requirement-to-design spec', () => {
       language: 'c',
       entry: 'src/main.c',
       mcuBlockId: 'mcu',
+      mcuRef: 'U2',
+      pins: [
+        { pin: '1', net: '+3V3', function: 'power.vdd' },
+        { pin: '2', net: 'GND', function: 'power.gnd' },
+        { pin: '3', net: 'SDA', function: 'i2c.sda' },
+        { pin: '4', net: 'SCL', function: 'i2c.scl' },
+      ],
     })
     expect(spec.artifacts.map((artifact) => artifact.id)).toEqual([
       'schematic',
@@ -121,7 +128,34 @@ describe('requirement-to-design spec', () => {
       target: 'native',
       language: 'c',
       entry: 'src/main.c',
+      mcuRef: 'U2',
+      pins: [
+        { pin: '1', net: '+3V3', function: 'power.vdd' },
+        { pin: '2', net: 'GND', function: 'power.gnd' },
+      ],
     })
+  })
+
+  it('declares only power pins when no regulator or I2C bus is required', () => {
+    const spec = buildDesignSpec({
+      requirement: {
+        name: 'Bare Controller',
+        useCase: 'LED status controller.',
+        form: '60x40x20 mm enclosure',
+        power: '3.3 V battery',
+        interfaces: 'GPIO header',
+      },
+    })
+    expect(spec.firmware).toMatchObject({
+      mcuRef: 'U2',
+      pins: [
+        { pin: '1', net: 'VIN', function: 'power.vdd' },
+        { pin: '2', net: 'GND', function: 'power.gnd' },
+      ],
+    })
+    expect(spec.firmware.assumptions).toEqual([
+      expect.stringContaining('schematic scaffold MCU U2'),
+    ])
   })
 
   it('is deterministic for the same requirement', () => {

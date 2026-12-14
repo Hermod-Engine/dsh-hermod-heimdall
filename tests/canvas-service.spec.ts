@@ -3120,6 +3120,7 @@ describe('debug sessions', () => {
       language: 'c',
       entry: 'src/main.c',
     })
+    expect((seen[0]?.firmware as { pins?: unknown[] }).pins).toBeUndefined()
     expect(outcome.firmwarePath).toBe(seen[0]?.outputDir)
     expect(outcome.report.passed).toBe(true)
     expect(outcome.snapshot.revision).toBe(canvas.revision + 1)
@@ -3140,6 +3141,128 @@ describe('debug sessions', () => {
         entry: 'src/main.c',
         environment: 'esp32s3',
         pinCount: 0,
+      },
+    })
+    rmSync(root, { recursive: true, force: true })
+  })
+
+  it('declares scaffold firmware pins and cross-checks the schematic when present', async () => {
+    const store = makeStore()
+    const root = mkdtempSync(join(tmpdir(), 'hermod-design-fw-pins-'))
+    const svgPath = join(root, 'schematic.svg')
+    writeFileSync(svgPath, '<svg xmlns="http://www.w3.org/2000/svg"></svg>', 'utf8')
+    const seen: {
+      firmware: {
+        language: string
+        target: string
+        entry: string
+        mcuRef?: string
+        pins?: { pin: string; net: string; function?: string }[]
+      }
+    }[] = []
+    const service = new HermodCanvasService(store, {
+      designRoot: root,
+      runSchematic: async () => ({
+        passed: true,
+        details: {
+          svgPath,
+          components: [{ ref: 'U2', value: 'MCU' }],
+          nets: [],
+          wires: [],
+          pins: [
+            { ref: 'U2', pin: '1', x: 0, y: 0, netCode: '1', netName: '+3V3' },
+            { ref: 'U2', pin: '2', x: 0, y: 1, netCode: '2', netName: 'GND' },
+            { ref: 'U2', pin: '3', x: 0, y: 2, netCode: '3', netName: 'SDA' },
+            { ref: 'U2', pin: '4', x: 0, y: 3, netCode: '4', netName: 'SCL' },
+          ],
+        },
+      }),
+      runGenerateFirmware: async (request) => {
+        seen.push(request)
+        mkdirSync(join(request.outputDir, 'src'), { recursive: true })
+        writeFileSync(
+          join(request.outputDir, 'platformio.ini'),
+          '[env:esp32s3]\nplatform = espressif32\n',
+          'utf8',
+        )
+        writeFileSync(join(request.outputDir, 'src/main.c'), 'int app_main(void) { return 0; }\n', 'utf8')
+        writeFileSync(
+          join(request.outputDir, 'hermod.firmware.json'),
+          JSON.stringify({
+            language: request.firmware.language,
+            target: request.firmware.target,
+            entry: request.firmware.entry,
+            sources: [request.firmware.entry],
+            ...(request.firmware.mcuRef === undefined ? {} : { mcuRef: request.firmware.mcuRef }),
+            ...(request.firmware.pins === undefined ? {} : { pins: request.firmware.pins }),
+          }),
+          'utf8',
+        )
+        return {
+          passed: true,
+          tool: 'brokkr_generate_firmware',
+          library_version: 'hermod-brokkr-generate-firmware@0.1.0',
+          errors: [],
+          evidence: [{ kind: 'files', detail: '5 files' }],
+          details: {
+            outputDir: request.outputDir,
+            environment: 'esp32s3',
+            target: 'esp32s3',
+            language: 'c',
+            entry: 'src/main.c',
+            template: 'espidf-main',
+            header: 'include/hermod_board.h',
+            mcuRef: request.firmware.mcuRef ?? null,
+            files: [{ name: 'platformio.ini', bytes: 42 }],
+            bytes: 42,
+            pinCount: request.firmware.pins?.length ?? 0,
+            languageAdjusted: false,
+          },
+        }
+      },
+    })
+    const canvas = service.open({
+      stage: 'proposal',
+      contract: {
+        requirement: {
+          name: 'Firmware Pin Node',
+          useCase: 'Temperature monitoring over USB 5 V.',
+          form: '120x80x30 mm enclosure',
+          power: 'USB 5 V',
+          interfaces: 'I2C',
+          constraints: { firmware: 'ESP-IDF 5.x' },
+        },
+      },
+    })
+    store.setContract(canvas.id, { schematicPath: '/tmp/hermod-schematic.kicad_sch' })
+    const beforeRevision = service.get(canvas.id).revision
+
+    const outcome = await service.generateFirmware(canvas.id)
+    expect(seen).toHaveLength(1)
+    expect(seen[0]?.firmware).toMatchObject({
+      target: 'esp32s3',
+      language: 'c',
+      entry: 'src/main.c',
+      mcuRef: 'U2',
+      pins: [
+        { pin: '1', net: '+3V3', function: 'power.vdd' },
+        { pin: '2', net: 'GND', function: 'power.gnd' },
+        { pin: '3', net: 'SDA', function: 'i2c.sda' },
+        { pin: '4', net: 'SCL', function: 'i2c.scl' },
+      ],
+    })
+    expect(outcome.report).toMatchObject({
+      passed: true,
+      manifest: { mcuRef: 'U2', pins: expect.arrayContaining([expect.objectContaining({ pin: '1', net: '+3V3' })]) },
+      pinCheck: { mcuRef: 'U2', declared: 4, matched: 4, mismatched: 0, missing: 0 },
+    })
+    expect(outcome.snapshot.revision).toBe(beforeRevision + 1)
+    expect(outcome.snapshot.contract.design).toMatchObject({
+      firmware: {
+        mcuRef: 'U2',
+        template: 'espidf-main',
+        header: 'include/hermod_board.h',
+        pinCount: 4,
       },
     })
     rmSync(root, { recursive: true, force: true })
