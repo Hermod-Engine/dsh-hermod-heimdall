@@ -372,8 +372,25 @@ export function buildDesignSpec(
     })
   }
 
+  const nonPowerText = [
+    requirement.name,
+    requirement.title,
+    requirement.useCase,
+    requirement.form,
+    requirement.interfaces,
+    requirement.environment,
+    requirement.cost,
+    JSON.stringify(requirement.constraints),
+  ]
+    .filter((value): value is string => typeof value === 'string')
+    .join(' \n ')
+    .toLowerCase()
   const battery = hasAny(text, ['battery', '电池', '锂电', 'li-ion', '18650'])
-  const usb = hasAny(text, ['usb', 'type-c', 'typec', '充电', '供电'])
+  const usbDataText = nonPowerText
+    .replace(/usb(?:[\s-]*type[\s-]?c)?[\s-]*(?:5|3\.3)\s*v/g, ' ')
+    .replace(/(?:usb|type[\s-]?c)[\s-]*(?:供电|充电|powered|power supply|power)/g, ' ')
+  const usbData = /usb|type-c|typec/.test(usbDataText)
+  const usb = usbData || hasAny(text, ['usb', 'type-c', 'typec', 'usb-c', '充电', '供电'])
   const powerText = `${requirement.power ?? ''} ${requirement.constraints['inputVoltage'] ?? ''}`
   const inputVoltageV =
     parseVoltage(powerText) ??
@@ -393,7 +410,10 @@ export function buildDesignSpec(
 
   const temperature = hasAny(text, ['temperature', 'temp', '温度', '温湿度', 'environment', '环境'])
   const humidity = hasAny(text, ['humidity', '湿度', '温湿度', 'environment', '环境'])
+  const pressure = hasAny(text, ['pressure', 'barometric', '气压', '大气压'])
+  const imu = hasAny(text, ['imu', 'accelerometer', 'gyroscope', 'vibration', '姿态', '加速度', '陀螺', '振动'])
   const display = hasAny(text, ['display', 'oled', 'lcd', 'screen', '显示', '屏幕', 'hmi'])
+  const needsI2c = temperature || humidity || pressure || imu || display
   const wantsUart = hasAny(text, ['uart', 'serial', '串口'])
   const wantsSpi = hasAny(text, ['spi'])
   const targetMentioned = hasAny(text, [
@@ -468,8 +488,7 @@ export function buildDesignSpec(
   }
 
   const mcuConstraints: SelectionConstraint[] = []
-  if (temperature || humidity) mcuConstraints.push(connectorConstraint('i2c'))
-  if (display) mcuConstraints.push(connectorConstraint('i2c'))
+  if (needsI2c) mcuConstraints.push(connectorConstraint('i2c'))
   blocks.push(
     block(
       'mcu',
@@ -506,9 +525,33 @@ export function buildDesignSpec(
       ),
     )
   }
+  if (pressure) {
+    sensorBlocks.push(
+      block(
+        'sensor-pressure',
+        'Pressure and environment sensing',
+        'function',
+        'sense.environment',
+        'The requirement mentions pressure or barometric sensing.',
+        [connectorConstraint('i2c')],
+      ),
+    )
+  }
+  if (imu) {
+    sensorBlocks.push(
+      block(
+        'sensor-imu',
+        'Motion and orientation sensing',
+        'function',
+        'sense.imu',
+        'The requirement mentions motion, IMU or vibration sensing.',
+        [connectorConstraint('i2c')],
+      ),
+    )
+  }
   blocks.push(...sensorBlocks)
 
-  if (usb) {
+  if (usbData) {
     blocks.push(
       block(
         'usb',
@@ -588,16 +631,16 @@ export function buildDesignSpec(
   }
 
   const interfaces: DesignSpecInterface[] = []
-  if (usb) {
+  if (usbData) {
     interfaces.push({
       id: 'usb',
       kind: 'usb',
       label: 'USB',
       direction: 'bidir',
-      blocks: ['usb', 'power-input'],
+      blocks: ['usb', 'power-input', 'mcu'],
     })
   }
-  if (temperature || humidity) {
+  if (needsI2c) {
     interfaces.push({
       id: 'i2c',
       kind: 'i2c',
@@ -652,11 +695,20 @@ export function buildDesignSpec(
     { pin: '1', net: logicNet, function: 'power.vdd' },
     { pin: '2', net: 'GND', function: 'power.gnd' },
   ]
-  if (temperature || humidity || display) {
+  let nextPin = 3
+  if (needsI2c) {
     firmwarePins.push(
-      { pin: '3', net: 'SDA', function: 'i2c.sda' },
-      { pin: '4', net: 'SCL', function: 'i2c.scl' },
+      { pin: String(nextPin), net: 'SDA', function: 'i2c.sda' },
+      { pin: String(nextPin + 1), net: 'SCL', function: 'i2c.scl' },
     )
+    nextPin += 2
+  }
+  if (usbData) {
+    firmwarePins.push(
+      { pin: String(nextPin), net: 'USB_DM', function: 'usb.dm' },
+      { pin: String(nextPin + 1), net: 'USB_DP', function: 'usb.dp' },
+    )
+    nextPin += 2
   }
   const firmware: DesignSpecFirmware = {
     language,
@@ -756,7 +808,7 @@ export function buildDesignSpec(
     }
   }
 
-  if (!temperature && !humidity && !display && !usb && !wantsUart && !wantsSpi) {
+  if (!temperature && !humidity && !pressure && !imu && !display && !usbData && !wantsUart && !wantsSpi) {
     gaps.push({
       field: 'interfaces',
       question: 'Which external interfaces should the product expose?',

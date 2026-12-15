@@ -102,6 +102,8 @@ describe('requirement-to-design spec', () => {
         { pin: '2', net: 'GND', function: 'power.gnd' },
         { pin: '3', net: 'SDA', function: 'i2c.sda' },
         { pin: '4', net: 'SCL', function: 'i2c.scl' },
+        { pin: '5', net: 'USB_DM', function: 'usb.dm' },
+        { pin: '6', net: 'USB_DP', function: 'usb.dp' },
       ],
     })
     expect(spec.artifacts.map((artifact) => artifact.id)).toEqual([
@@ -112,6 +114,94 @@ describe('requirement-to-design spec', () => {
       'bom',
     ])
     expect(spec.artifacts.every((artifact) => artifact.status === 'planned')).toBe(true)
+  })
+
+  it('compiles a USB sensor device with USB data pins and a sensor bus', () => {
+    const spec = buildDesignSpec({
+      requirement: {
+        name: 'USB Temperature Sensor',
+        useCase: 'USB sensor dongle reporting temperature to a host.',
+        form: '60x30x20 mm ABS enclosure',
+        power: 'USB Type-C 5 V',
+        interfaces: 'USB Type-C data port and I2C temperature sensor.',
+      },
+    })
+    expect(spec.complete).toBe(true)
+    const ids = spec.blocks.map((block) => block.id)
+    expect(ids).toEqual([
+      'power-input',
+      'power-regulation',
+      'mcu',
+      'sensor-temperature',
+      'usb',
+      'enclosure',
+      'mounting',
+      'firmware',
+    ])
+    expect(spec.power.source).toBe('usb')
+    expect(spec.interfaces.find((entry) => entry.id === 'usb')?.blocks).toEqual([
+      'usb',
+      'power-input',
+      'mcu',
+    ])
+    expect(spec.firmware.pins).toEqual([
+      { pin: '1', net: '+3V3', function: 'power.vdd' },
+      { pin: '2', net: 'GND', function: 'power.gnd' },
+      { pin: '3', net: 'SDA', function: 'i2c.sda' },
+      { pin: '4', net: 'SCL', function: 'i2c.scl' },
+      { pin: '5', net: 'USB_DM', function: 'usb.dm' },
+      { pin: '6', net: 'USB_DP', function: 'usb.dp' },
+    ])
+  })
+
+  it('does not add USB data pins when USB is only the power source', () => {
+    const spec = buildDesignSpec({
+      requirement: {
+        name: 'Mains Sensor Node',
+        useCase: 'Temperature logger powered from a 5 V wall adapter.',
+        form: '80x60x25 mm enclosure',
+        power: 'USB 5 V, 0.5 A',
+        interfaces: 'I2C temperature sensor.',
+      },
+    })
+    expect(spec.power.source).toBe('usb')
+    expect(spec.blocks.map((block) => block.id)).not.toContain('usb')
+    expect(spec.interfaces.map((entry) => entry.id)).not.toContain('usb')
+    expect(spec.firmware.pins).toEqual([
+      { pin: '1', net: '+3V3', function: 'power.vdd' },
+      { pin: '2', net: 'GND', function: 'power.gnd' },
+      { pin: '3', net: 'SDA', function: 'i2c.sda' },
+      { pin: '4', net: 'SCL', function: 'i2c.scl' },
+    ])
+  })
+
+  it('adds pressure and IMU sensing blocks to environmental nodes', () => {
+    const spec = buildDesignSpec({
+      requirement: {
+        name: 'Weather and Motion Node',
+        useCase: 'Weather station with barometric pressure and vibration monitoring.',
+        form: '100x70x30 mm enclosure',
+        power: '5 V DC',
+        interfaces: 'I2C bus',
+      },
+    })
+    expect(spec.blocks.map((block) => block.id)).toEqual([
+      'power-input',
+      'power-regulation',
+      'mcu',
+      'sensor-pressure',
+      'sensor-imu',
+      'enclosure',
+      'mounting',
+      'firmware',
+    ])
+    expect(
+      spec.blocks.find((block) => block.id === 'sensor-pressure')?.selectionType,
+    ).toBe('sense.environment')
+    expect(spec.blocks.find((block) => block.id === 'sensor-imu')?.selectionType).toBe('sense.imu')
+    expect(spec.interfaces.find((entry) => entry.id === 'i2c')?.blocks).toContain('sensor-imu')
+    // 5 V DC without USB wording has no USB data interface.
+    expect(spec.firmware.pins.map((pin) => pin.net)).toEqual(['+3V3', 'GND', 'SDA', 'SCL'])
   })
 
   it('detects native firmware targets for host builds', () => {

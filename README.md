@@ -10,7 +10,7 @@ Heimdall is the conductor of Hermod. It owns the design workflow behind the canv
 
 ## What it does for you
 
-- **Turns a requirement into a design specification.** `buildDesignSpec` derives function blocks, power rails, interfaces, enclosure envelope, firmware target and an artifact plan — and lists unsupported requests as explicit required gaps instead of guessing.
+- **Turns a requirement into a design specification.** `buildDesignSpec` derives function blocks (including temperature, humidity, pressure and IMU sensing, plus USB data interfaces), power rails, interfaces, enclosure envelope, firmware target and an artifact plan — and lists unsupported requests as explicit required gaps instead of guessing.
 - **Generates real artifacts through the executors.** From the product inspector you generate schematic, PCB, STEP, enclosure and firmware. Each generation runs the appropriate real check (ERC, DRC, manifest/pin check), only writes the contract path on success, resets the canvas to `Draft` and never advances the revision on failure.
 - **Runs six deterministic checkpoints.** Proposal → selection → electrical → mechanical → cross-domain → debug. Each gate calls the real executor services, stores a report in `gateReports`, and blocks with structured errors when evidence is missing or failing.
 - **Asks instead of failing when information is missing.** Missing contract fields or cross-domain conflicts become decision cards with options, knowledge-backed recommendations and a free-text option. Answers write back to the contract; deferred or custom choices create risk hotspots.
