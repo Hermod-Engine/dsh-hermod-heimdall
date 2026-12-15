@@ -91,6 +91,12 @@ describe('requirement-to-design spec', () => {
       max: [60, 40, 15],
     })
     expect(spec.mechanical.material).toBe('ABS')
+    expect(spec.mechanical.ventilation).toEqual({
+      edges: ['left', 'right', 'back'],
+      perEdge: 5,
+      slotWidthMm: 2,
+      slotHeightMm: 8,
+    })
     expect(spec.firmware).toMatchObject({
       target: 'esp32s3',
       language: 'c',
@@ -234,6 +240,19 @@ describe('requirement-to-design spec', () => {
       { blockId: 'sensor-pressure', kind: 'pressure', address: 0x76 },
       { blockId: 'sensor-imu', kind: 'imu', address: 0x68 },
     ])
+  })
+
+  it('only adds ventilation slots when environmental sensing needs airflow', () => {
+    const spec = buildDesignSpec({
+      requirement: {
+        name: 'Host Firmware',
+        useCase: 'Native firmware build on the host for CI verification.',
+        form: '120x80x30 mm enclosure',
+        power: 'USB 5 V',
+        interfaces: 'I2C',
+      },
+    })
+    expect(spec.mechanical.ventilation).toBeNull()
   })
 
   it('detects native firmware targets for host builds', () => {

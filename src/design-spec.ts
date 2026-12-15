@@ -74,10 +74,19 @@ export interface DesignSpecEnvelope {
   max: [number, number, number]
 }
 
+export interface DesignSpecVentilation {
+  edges: ('left' | 'right' | 'front' | 'back')[]
+  perEdge: number
+  slotWidthMm: number
+  slotHeightMm: number
+}
+
 export interface DesignSpecMechanical {
   envelope: DesignSpecEnvelope | null
   material?: string
   mountingHoles: number | null
+  /** Side-wall ventilation slots required for environmental sensing; null otherwise. */
+  ventilation: DesignSpecVentilation | null
   assumptions: string[]
 }
 
@@ -709,6 +718,16 @@ export function buildDesignSpec(
     assumptions.push('Mounting-hole count is not specified; the mechanical step must confirm it.')
   }
 
+  const airflow = temperature || humidity || pressure
+  const ventilation: DesignSpecVentilation | null = airflow
+    ? { edges: ['left', 'right', 'back'], perEdge: 5, slotWidthMm: 2, slotHeightMm: 8 }
+    : null
+  if (ventilation !== null) {
+    assumptions.push(
+      'Environmental sensing needs airflow: side-wall ventilation slots are added on left, right and back (5 slots per wall, 2 x 8 mm).',
+    )
+  }
+
   const logicNet = needsRegulation ? '+3V3' : 'VIN'
   const firmwarePins: { pin: string; net: string; function?: string }[] = [
     { pin: '1', net: logicNet, function: 'power.vdd' },
@@ -895,6 +914,7 @@ export function buildDesignSpec(
       envelope,
       ...(material === undefined ? {} : { material }),
       mountingHoles: holes,
+      ventilation,
       assumptions,
     },
     firmware,

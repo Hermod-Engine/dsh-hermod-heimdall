@@ -2815,7 +2815,24 @@ describe('debug sessions', () => {
         widthMm: number
         heightMm: number
       }[]
+      ventilation?: {
+        edges?: string[]
+        perEdge?: number
+        slotWidthMm?: number
+        slotHeightMm?: number
+      }
     }[] = []
+    const VENT = {
+      id: 'vent-left-1',
+      edge: 'left',
+      positionMm: -25,
+      widthMm: 2,
+      heightMm: 6.52,
+      zMinMm: 0.76,
+      zMaxMm: 7.28,
+      min: [-41.16, -26, 0.76],
+      max: [-39.16, -24, 7.28],
+    }
     const OPENING = {
       id: 'J1',
       kind: 'power-input',
@@ -2850,6 +2867,8 @@ describe('debug sessions', () => {
             supports: [{ id: 'support-1', x: -31.16, y: -25.08 }],
             openingCount: 1,
             openings: [OPENING],
+            ventCount: 1,
+            vents: [VENT],
             fitsEnvelope: true,
             bytes: 45592,
           },
@@ -2902,6 +2921,12 @@ describe('debug sessions', () => {
       },
     ])
     expect(seen[0]?.outputPath).toBe(join(root, canvas.id, 'enclosure.step'))
+    expect(seen[0]?.ventilation).toEqual({
+      edges: ['left', 'right', 'back'],
+      perEdge: 5,
+      slotWidthMm: 2,
+      slotHeightMm: 8,
+    })
     expect(outcome.enclosurePath).toBe(seen[0]?.outputPath)
     expect(outcome.generation.passed).toBe(true)
     expect(outcome.snapshot.state).toBe('Draft')
@@ -2914,6 +2939,8 @@ describe('debug sessions', () => {
       supportCount: 4,
       openingCount: 1,
       openings: [OPENING],
+      ventCount: 1,
+      vents: [VENT],
       fitsEnvelope: true,
       bytes: 45592,
       tool: 'magni_generate_enclosure',
@@ -2927,6 +2954,8 @@ describe('debug sessions', () => {
         supportCount: 4,
         openingCount: 1,
         openings: [OPENING],
+        ventCount: 1,
+        vents: [VENT],
       },
     })
     rmSync(root, { recursive: true, force: true })

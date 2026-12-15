@@ -1068,6 +1068,12 @@ export type CanvasGenerateEnclosureRunner = (
     outputPath?: string
     connectors?: BoardConnectorDescriptor[]
     openingMarginMm?: number
+    ventilation?: {
+      edges?: ('left' | 'right' | 'front' | 'back')[]
+      perEdge?: number
+      slotWidthMm?: number
+      slotHeightMm?: number
+    }
   },
   signal: AbortSignal,
 ) => Promise<unknown>
@@ -2351,6 +2357,7 @@ export class HermodCanvasService implements CanvasService {
       input.outputPath ?? join(this.#designRoot, safeCanvasId, 'enclosure.step')
 
     const connectors = boardConnectorsFromContract(canvas.contract)
+    const ventilation = spec.mechanical.ventilation
     let raw: unknown
     try {
       raw = await this.#runGenerateEnclosure(
@@ -2359,6 +2366,16 @@ export class HermodCanvasService implements CanvasService {
           boardStepPath: stepPath,
           outputPath,
           ...(connectors.length === 0 ? {} : { connectors }),
+          ...(ventilation === null
+            ? {}
+            : {
+                ventilation: {
+                  edges: [...ventilation.edges],
+                  perEdge: ventilation.perEdge,
+                  slotWidthMm: ventilation.slotWidthMm,
+                  slotHeightMm: ventilation.slotHeightMm,
+                },
+              }),
         },
         signal ?? new AbortController().signal,
       )
@@ -2413,6 +2430,9 @@ export class HermodCanvasService implements CanvasService {
     const openings = Array.isArray(generation.details.openings)
       ? generation.details.openings
       : []
+    const vents = Array.isArray(generation.details.vents)
+      ? generation.details.vents
+      : []
     const enclosure = {
       path: resolved,
       interior,
@@ -2425,6 +2445,8 @@ export class HermodCanvasService implements CanvasService {
       supports: generation.details.supports ?? [],
       openingCount: openings.length,
       openings,
+      ventCount: vents.length,
+      vents,
       fitsEnvelope: generation.details.fitsEnvelope === true,
       bytes:
         typeof generation.details.bytes === 'number' ? generation.details.bytes : null,
@@ -2449,6 +2471,8 @@ export class HermodCanvasService implements CanvasService {
             supportCount: enclosure.supportCount,
             openingCount: enclosure.openingCount,
             openings: enclosure.openings,
+            ventCount: enclosure.ventCount,
+            vents: enclosure.vents,
             fitsEnvelope: enclosure.fitsEnvelope,
             bytes: enclosure.bytes,
             generatedAt,
