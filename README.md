@@ -64,7 +64,7 @@ The authenticated `/hermod/*` bridge exposes the same capabilities to the web UI
 
 ## Data and privacy
 
-Canvases, contracts, history, gate reports, traces, metrics and generated designs remain under `$DSH_HOME` (default `~/.dsh`). The diagnostics bundle is assembled locally and never uploaded. Use `scripts/migrate-store.mjs` and `scripts/backup-store.mjs` (shipped with the package) to migrate JSON canvases to SQLite or create verified backups.
+Canvases, contracts, history, gate reports, traces, metrics and generated designs remain under `$DSH_HOME` (default `~/.dsh`). The diagnostics bundle is assembled locally and never uploaded; it includes a deterministic summary of open decisions, failed gate checks, failed artifacts, debug cases and environment flags. Use `scripts/migrate-store.mjs` and `scripts/backup-store.mjs` (shipped with the package) to migrate JSON canvases to SQLite or create verified backups.
 
 ## Limits
 

@@ -64,7 +64,7 @@ Heimdall 是 Hermod 的指挥中枢，负责画布背后的设计流程：把需
 
 ## 数据与隐私
 
-画布、契约、历史、门禁报告、留痕、指标与生成的设计保存在本机 `$DSH_HOME`（默认 `~/.dsh`）。诊断包在本地生成，不会上传。可使用随包发布的 `scripts/migrate-store.mjs` 与 `scripts/backup-store.mjs` 把 JSON 画布迁移到 SQLite 或创建经过校验的备份。
+画布、契约、历史、门禁报告、留痕、指标与生成的设计保存在本机 `$DSH_HOME`（默认 `~/.dsh`）。诊断包在本地生成，不会上传；其中包含未决决策、失败门禁检查、失败产物、调试会话与环境变量标记的确定性摘要。可使用随包发布的 `scripts/migrate-store.mjs` 与 `scripts/backup-store.mjs` 把 JSON 画布迁移到 SQLite 或创建经过校验的备份。
 
 ## 边界
 

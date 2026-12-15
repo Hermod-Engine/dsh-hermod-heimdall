@@ -1011,12 +1011,15 @@ export type {
   SelectionReviewSource,
 } from './selection-review.js'
 
-export { buildDiagnostics, DIAGNOSTICS_FORMAT } from './diagnostics.js'
+export { buildDiagnostics, DIAGNOSTICS_FORMAT, summarizeDiagnostics } from './diagnostics.js'
 export type {
+  DiagnosticsArtifactFailure,
   DiagnosticsBundle,
   DiagnosticsCanvasSummary,
+  DiagnosticsFailedCheck,
   DiagnosticsInput,
   DiagnosticsOutcome,
+  DiagnosticsSummary,
 } from './diagnostics.js'
 
 export { MetricsRecorder, readJsonlTail } from './metrics.js'

@@ -64,7 +64,7 @@ Le pont authentifié `/hermod/*` expose les mêmes capacités à l'interface web
 
 ## Données et confidentialité
 
-Canevas, contrats, historique, rapports de portes, traces, métriques et conceptions générées restent sous `$DSH_HOME` (par défaut `~/.dsh`). Le paquet de diagnostic est assemblé localement et jamais téléversé. Les scripts `migrate-store.mjs` et `backup-store.mjs` livrés avec le paquet migrent les canevas JSON vers SQLite ou créent des sauvegardes vérifiées.
+Canevas, contrats, historique, rapports de portes, traces, métriques et conceptions générées restent sous `$DSH_HOME` (par défaut `~/.dsh`). Le paquet de diagnostic est assemblé localement et jamais téléversé ; il inclut un résumé déterministe des décisions ouvertes, contrôles en échec, artefacts en échec, sessions de débogage et variables d'environnement. Les scripts `migrate-store.mjs` et `backup-store.mjs` livrés avec le paquet migrent les canevas JSON vers SQLite ou créent des sauvegardes vérifiées.
 
 ## Limites
 
