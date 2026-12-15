@@ -42,6 +42,11 @@ export interface FirmwarePin {
   function?: string
 }
 
+export interface FirmwareUsb {
+  class: 'cdc' | 'hid'
+  productName?: string
+}
+
 export interface FirmwareManifest {
   language: string
   target: string
@@ -51,6 +56,8 @@ export interface FirmwareManifest {
   mcuRef?: string
   /** Optional pin contract checked against the schematic netlist. */
   pins?: FirmwarePin[]
+  /** Optional USB device descriptor skeleton metadata. */
+  usb?: FirmwareUsb
 }
 
 /** One schematic pin as returned by Thor's schematic export. */
@@ -145,6 +152,34 @@ function readPins(
   return pins
 }
 
+function readUsb(
+  value: unknown,
+  path: string,
+  errors: FirmwareCheckError[],
+): FirmwareUsb | undefined {
+  if (value === undefined) return undefined
+  if (
+    !isRecord(value) ||
+    (value.class !== 'cdc' && value.class !== 'hid') ||
+    (value.productName !== undefined && typeof value.productName !== 'string')
+  ) {
+    errors.push({
+      code: 'FIRMWARE_MANIFEST_INVALID',
+      message: 'manifest 的 usb 需要 class=cdc|hid 与可选 productName。',
+      path,
+    })
+    return undefined
+  }
+  const productName =
+    typeof value.productName === 'string' && value.productName.trim() !== ''
+      ? value.productName.trim()
+      : undefined
+  return {
+    class: value.class,
+    ...(productName === undefined ? {} : { productName }),
+  }
+}
+
 function readManifest(
   root: string,
   errors: FirmwareCheckError[],
@@ -200,11 +235,12 @@ function readManifest(
       ? parsed.mcuRef.trim()
       : undefined
   const pins = readPins(parsed.pins, path, errors)
+  const usb = readUsb(parsed.usb, path, errors)
   evidence.push({
     kind: 'manifest',
     detail: `${language} · ${target} · entry ${entry}${
       pins === undefined ? '' : ` · ${pins.length} pin(s)`
-    }`,
+    }${usb === undefined ? '' : ` · usb ${usb.class}`}`,
   })
   return {
     language,
@@ -213,6 +249,7 @@ function readManifest(
     sources,
     ...(mcuRef === undefined ? {} : { mcuRef }),
     ...(pins === undefined ? {} : { pins }),
+    ...(usb === undefined ? {} : { usb }),
   }
 }
 

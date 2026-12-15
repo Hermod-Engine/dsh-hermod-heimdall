@@ -10,7 +10,7 @@ Heimdall est le chef d'orchestre d'Hermod. Il porte le parcours de conception de
 
 ## Ce qu'il fait pour vous
 
-- **Transformer une exigence en spécification.** `buildDesignSpec` dérive blocs fonctionnels (température, humidité, pression et IMU, ainsi que les interfaces de données USB), rails d'alimentation, interfaces, enveloppe de boîtier, cible micrologiciel et plan d'artefacts — et liste les demandes non prises en charge comme lacunes requises explicites.
+- **Transformer une exigence en spécification.** `buildDesignSpec` dérive blocs fonctionnels (température, humidité, pression et IMU, ainsi que les interfaces de données USB avec squelette de descripteur CDC/HID), rails d'alimentation, interfaces, enveloppe de boîtier, cible micrologiciel et plan d'artefacts — et liste les demandes non prises en charge comme lacunes requises explicites.
 - **Générer de vrais artefacts via les exécuteurs.** Depuis l'inspecteur produit vous générez schéma, PCB, STEP, boîtier et micrologiciel. Chaque génération lance le vrai contrôle correspondant (ERC, DRC, manifeste/broches), n'écrit le chemin qu'en cas de succès, remet le canevas en `Draft` et n'avance jamais la révision en cas d'échec.
 - **Lancer six points de contrôle déterministes.** Proposition → sélection → électronique → mécanique → inter-domaines → débogage. Chaque porte appelle les vrais services exécuteurs, enregistre un rapport dans `gateReports` et bloque avec des erreurs structurées si une preuve manque ou échoue.
 - **Demander au lieu d'échouer.** Les champs manquants ou conflits inter-domaines deviennent des cartes de décision avec options, recommandations et saisie libre. Les réponses s'écrivent dans le contrat ; les choix différés ou personnalisés créent des points de risque.

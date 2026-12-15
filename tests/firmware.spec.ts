@@ -123,6 +123,37 @@ describe('firmware manifest check', () => {
       pins: [{ pin: '1', net: 'SDA', function: 'i2c.sda' }],
     })
   })
+
+  it('parses an optional USB descriptor and rejects an invalid class', () => {
+    const good = project(
+      {
+        language: 'c',
+        target: 'native',
+        entry: 'src/main.c',
+        usb: { class: 'cdc', productName: 'USB Temperature Sensor' },
+      },
+      { 'src/main.c': 'int main(void) { return 0; }' },
+    )
+    const report = checkFirmwareProject(good, NOW)
+    expect(report.passed).toBe(true)
+    expect(report.manifest?.usb).toEqual({
+      class: 'cdc',
+      productName: 'USB Temperature Sensor',
+    })
+    const bad = project(
+      {
+        language: 'c',
+        target: 'native',
+        entry: 'src/main.c',
+        usb: { class: 'audio' },
+      },
+      { 'src/main.c': 'int main(void) { return 0; }' },
+    )
+    const failed = checkFirmwareProject(bad, NOW)
+    expect(failed.passed).toBe(false)
+    expect(failed.errors.map((error) => error.code)).toContain('FIRMWARE_MANIFEST_INVALID')
+    expect(failed.manifest?.usb).toBeUndefined()
+  })
 })
 
 const MANIFEST: FirmwareManifest = {

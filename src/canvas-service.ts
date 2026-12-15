@@ -1043,6 +1043,7 @@ export type CanvasGenerateFirmwareRunner = (
       entry: string
       mcuRef?: string
       pins?: { pin: string; net: string; function?: string }[]
+      usb?: { class: 'cdc' | 'hid'; productName?: string }
     }
     environment?: string
   },
@@ -2505,6 +2506,7 @@ export class HermodCanvasService implements CanvasService {
               ? {}
               : { mcuRef: spec.firmware.mcuRef }),
             ...(firmwarePinContract === undefined ? {} : { pins: firmwarePinContract }),
+            ...(spec.firmware.usb === null ? {} : { usb: spec.firmware.usb }),
           },
         },
         signal ?? new AbortController().signal,
@@ -2634,6 +2636,13 @@ export class HermodCanvasService implements CanvasService {
               typeof generation.details.header === 'string'
                 ? generation.details.header
                 : null,
+            usb:
+              spec.firmware.usb === null
+                ? null
+                : {
+                    class: spec.firmware.usb.class,
+                    productName: spec.firmware.usb.productName,
+                  },
             languageAdjusted: generation.details.languageAdjusted === true,
           },
         },

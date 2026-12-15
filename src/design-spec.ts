@@ -83,6 +83,13 @@ export interface DesignSpecMechanical {
 
 export type DesignSpecFirmwareLanguage = 'c' | 'cpp' | 'rust' | 'micropython'
 
+export type DesignSpecUsbClass = 'cdc' | 'hid'
+
+export interface DesignSpecUsb {
+  class: DesignSpecUsbClass
+  productName: string
+}
+
 export interface DesignSpecFirmware {
   language: DesignSpecFirmwareLanguage
   target: string
@@ -91,6 +98,8 @@ export interface DesignSpecFirmware {
   /** Scaffold MCU reference designator in the generated schematic (U2). */
   mcuRef: string | null
   pins: { pin: string; net: string; function?: string }[]
+  /** USB device descriptor skeleton for USB data interfaces; null otherwise. */
+  usb: DesignSpecUsb | null
   assumptions: string[]
 }
 
@@ -710,6 +719,20 @@ export function buildDesignSpec(
     )
     nextPin += 2
   }
+  const usbHid = hasAny(text, ['hid', 'human interface', 'keyboard', 'mouse', '键盘', '鼠标'])
+  const usbConfig: DesignSpecUsb | null = usbData
+    ? {
+        class: usbHid ? 'hid' : 'cdc',
+        productName: requirement.name === 'Untitled design' ? 'Hermod USB Sensor' : requirement.name,
+      }
+    : null
+  if (usbConfig !== null) {
+    assumptions.push(
+      usbConfig.class === 'hid'
+        ? `USB device class HID selected from the requirement wording for ${usbConfig.productName}.`
+        : `USB device class CDC (virtual COM sensor data) assumed for ${usbConfig.productName}.`,
+    )
+  }
   const firmware: DesignSpecFirmware = {
     language,
     target,
@@ -717,6 +740,7 @@ export function buildDesignSpec(
     mcuBlockId: 'mcu',
     mcuRef: 'U2',
     pins: firmwarePins,
+    usb: usbConfig,
     assumptions: [
       'Pin assignments follow the deterministic schematic scaffold MCU U2; bind a concrete MCU selection before production.',
     ],

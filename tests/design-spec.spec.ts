@@ -105,6 +105,7 @@ describe('requirement-to-design spec', () => {
         { pin: '5', net: 'USB_DM', function: 'usb.dm' },
         { pin: '6', net: 'USB_DP', function: 'usb.dp' },
       ],
+      usb: { class: 'cdc', productName: 'Environment Node' },
     })
     expect(spec.artifacts.map((artifact) => artifact.id)).toEqual([
       'schematic',
@@ -152,6 +153,21 @@ describe('requirement-to-design spec', () => {
       { pin: '5', net: 'USB_DM', function: 'usb.dm' },
       { pin: '6', net: 'USB_DP', function: 'usb.dp' },
     ])
+    expect(spec.firmware.usb).toEqual({ class: 'cdc', productName: 'USB Temperature Sensor' })
+  })
+
+  it('selects HID when the requirement asks for a HID device', () => {
+    const spec = buildDesignSpec({
+      requirement: {
+        name: 'USB HID Sensor',
+        useCase: 'USB HID sensor interface for a host application.',
+        form: '80x60x25 mm enclosure',
+        power: 'USB Type-C 5 V',
+        interfaces: 'USB HID interface and I2C temperature sensor.',
+      },
+    })
+    expect(spec.firmware.usb).toEqual({ class: 'hid', productName: 'USB HID Sensor' })
+    expect(spec.firmware.pins.map((pin) => pin.net)).toContain('USB_DM')
   })
 
   it('does not add USB data pins when USB is only the power source', () => {
@@ -173,6 +189,7 @@ describe('requirement-to-design spec', () => {
       { pin: '3', net: 'SDA', function: 'i2c.sda' },
       { pin: '4', net: 'SCL', function: 'i2c.scl' },
     ])
+    expect(spec.firmware.usb).toBeNull()
   })
 
   it('adds pressure and IMU sensing blocks to environmental nodes', () => {
