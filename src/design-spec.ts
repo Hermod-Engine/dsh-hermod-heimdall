@@ -90,6 +90,14 @@ export interface DesignSpecUsb {
   productName: string
 }
 
+export interface DesignSpecI2cDevice {
+  /** Block id the device belongs to, e.g. sensor-temperature. */
+  blockId: string
+  kind: string
+  /** 7-bit I2C address assumed for the scaffold. */
+  address: number
+}
+
 export interface DesignSpecFirmware {
   language: DesignSpecFirmwareLanguage
   target: string
@@ -100,6 +108,8 @@ export interface DesignSpecFirmware {
   pins: { pin: string; net: string; function?: string }[]
   /** USB device descriptor skeleton for USB data interfaces; null otherwise. */
   usb: DesignSpecUsb | null
+  /** Deterministic I2C device table derived from sensing/display blocks. */
+  i2cDevices: DesignSpecI2cDevice[]
   assumptions: string[]
 }
 
@@ -733,6 +743,19 @@ export function buildDesignSpec(
         : `USB device class CDC (virtual COM sensor data) assumed for ${usbConfig.productName}.`,
     )
   }
+  const i2cDevices: DesignSpecI2cDevice[] = []
+  if (temperature) i2cDevices.push({ blockId: 'sensor-temperature', kind: 'temperature', address: 0x48 })
+  if (humidity) i2cDevices.push({ blockId: 'sensor-humidity', kind: 'humidity', address: 0x40 })
+  if (pressure) i2cDevices.push({ blockId: 'sensor-pressure', kind: 'pressure', address: 0x76 })
+  if (imu) i2cDevices.push({ blockId: 'sensor-imu', kind: 'imu', address: 0x68 })
+  if (display) i2cDevices.push({ blockId: 'display', kind: 'display', address: 0x3c })
+  if (i2cDevices.length > 0) {
+    assumptions.push(
+      `I2C addresses are deterministic scaffold defaults (${i2cDevices
+        .map((device) => `${device.kind}=0x${device.address.toString(16).padStart(2, '0')}`)
+        .join(', ')}); confirm against the selected parts.`,
+    )
+  }
   const firmware: DesignSpecFirmware = {
     language,
     target,
@@ -741,6 +764,7 @@ export function buildDesignSpec(
     mcuRef: 'U2',
     pins: firmwarePins,
     usb: usbConfig,
+    i2cDevices,
     assumptions: [
       'Pin assignments follow the deterministic schematic scaffold MCU U2; bind a concrete MCU selection before production.',
     ],

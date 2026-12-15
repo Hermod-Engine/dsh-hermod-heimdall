@@ -124,6 +124,43 @@ describe('firmware manifest check', () => {
     })
   })
 
+  it('validates optional I2C device tables for address range and duplicates', () => {
+    const good = project(
+      {
+        language: 'c',
+        target: 'native',
+        entry: 'src/main.c',
+        i2cDevices: [
+          { blockId: 'sensor-temperature', kind: 'temperature', address: 0x48 },
+          { blockId: 'display', kind: 'display', address: 0x3c },
+        ],
+      },
+      { 'src/main.c': 'int main(void) { return 0; }' },
+    )
+    const report = checkFirmwareProject(good, NOW)
+    expect(report.passed).toBe(true)
+    expect(report.manifest?.i2cDevices).toHaveLength(2)
+    const bad = project(
+      {
+        language: 'c',
+        target: 'native',
+        entry: 'src/main.c',
+        i2cDevices: [
+          { blockId: 'sensor-temperature', kind: 'temperature', address: 0x48 },
+          { blockId: 'sensor-humidity', kind: 'humidity', address: 0x48 },
+          { blockId: 'sensor-imu', kind: 'imu', address: 0x80 },
+        ],
+      },
+      { 'src/main.c': 'int main(void) { return 0; }' },
+    )
+    const failed = checkFirmwareProject(bad, NOW)
+    expect(failed.passed).toBe(false)
+    expect(failed.errors.filter((error) => error.code === 'FIRMWARE_MANIFEST_INVALID')).toHaveLength(2)
+    expect(failed.manifest?.i2cDevices).toEqual([
+      { blockId: 'sensor-temperature', kind: 'temperature', address: 0x48 },
+    ])
+  })
+
   it('parses an optional USB descriptor and rejects an invalid class', () => {
     const good = project(
       {

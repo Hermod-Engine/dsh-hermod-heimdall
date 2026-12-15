@@ -3121,6 +3121,9 @@ describe('debug sessions', () => {
       entry: 'src/main.c',
     })
     expect((seen[0]?.firmware as { pins?: unknown[] }).pins).toBeUndefined()
+    expect(
+      (seen[0]?.firmware as { i2cDevices?: unknown[] }).i2cDevices,
+    ).toEqual([{ blockId: 'sensor-temperature', kind: 'temperature', address: 0x48 }])
     expect(outcome.firmwarePath).toBe(seen[0]?.outputDir)
     expect(outcome.report.passed).toBe(true)
     expect(outcome.snapshot.revision).toBe(canvas.revision + 1)
@@ -3141,6 +3144,7 @@ describe('debug sessions', () => {
         entry: 'src/main.c',
         environment: 'esp32s3',
         pinCount: 0,
+        i2cDevices: [{ blockId: 'sensor-temperature', kind: 'temperature', address: 0x48 }],
       },
     })
     rmSync(root, { recursive: true, force: true })

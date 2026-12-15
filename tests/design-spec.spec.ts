@@ -106,6 +106,10 @@ describe('requirement-to-design spec', () => {
         { pin: '6', net: 'USB_DP', function: 'usb.dp' },
       ],
       usb: { class: 'cdc', productName: 'Environment Node' },
+      i2cDevices: [
+        { blockId: 'sensor-temperature', kind: 'temperature', address: 0x48 },
+        { blockId: 'sensor-humidity', kind: 'humidity', address: 0x40 },
+      ],
     })
     expect(spec.artifacts.map((artifact) => artifact.id)).toEqual([
       'schematic',
@@ -154,6 +158,9 @@ describe('requirement-to-design spec', () => {
       { pin: '6', net: 'USB_DP', function: 'usb.dp' },
     ])
     expect(spec.firmware.usb).toEqual({ class: 'cdc', productName: 'USB Temperature Sensor' })
+    expect(spec.firmware.i2cDevices).toEqual([
+      { blockId: 'sensor-temperature', kind: 'temperature', address: 0x48 },
+    ])
   })
 
   it('selects HID when the requirement asks for a HID device', () => {
@@ -190,6 +197,9 @@ describe('requirement-to-design spec', () => {
       { pin: '4', net: 'SCL', function: 'i2c.scl' },
     ])
     expect(spec.firmware.usb).toBeNull()
+    expect(spec.firmware.i2cDevices).toEqual([
+      { blockId: 'sensor-temperature', kind: 'temperature', address: 0x48 },
+    ])
   })
 
   it('adds pressure and IMU sensing blocks to environmental nodes', () => {
@@ -219,6 +229,11 @@ describe('requirement-to-design spec', () => {
     expect(spec.interfaces.find((entry) => entry.id === 'i2c')?.blocks).toContain('sensor-imu')
     // 5 V DC without USB wording has no USB data interface.
     expect(spec.firmware.pins.map((pin) => pin.net)).toEqual(['+3V3', 'GND', 'SDA', 'SCL'])
+    expect(spec.firmware.usb).toBeNull()
+    expect(spec.firmware.i2cDevices).toEqual([
+      { blockId: 'sensor-pressure', kind: 'pressure', address: 0x76 },
+      { blockId: 'sensor-imu', kind: 'imu', address: 0x68 },
+    ])
   })
 
   it('detects native firmware targets for host builds', () => {

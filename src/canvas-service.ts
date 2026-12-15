@@ -1044,6 +1044,7 @@ export type CanvasGenerateFirmwareRunner = (
       mcuRef?: string
       pins?: { pin: string; net: string; function?: string }[]
       usb?: { class: 'cdc' | 'hid'; productName?: string }
+      i2cDevices?: { blockId: string; kind: string; address: number }[]
     }
     environment?: string
   },
@@ -2507,6 +2508,15 @@ export class HermodCanvasService implements CanvasService {
               : { mcuRef: spec.firmware.mcuRef }),
             ...(firmwarePinContract === undefined ? {} : { pins: firmwarePinContract }),
             ...(spec.firmware.usb === null ? {} : { usb: spec.firmware.usb }),
+            ...(spec.firmware.i2cDevices.length === 0
+              ? {}
+              : {
+                  i2cDevices: spec.firmware.i2cDevices.map((device) => ({
+                    blockId: device.blockId,
+                    kind: device.kind,
+                    address: device.address,
+                  })),
+                }),
           },
         },
         signal ?? new AbortController().signal,
@@ -2643,6 +2653,11 @@ export class HermodCanvasService implements CanvasService {
                     class: spec.firmware.usb.class,
                     productName: spec.firmware.usb.productName,
                   },
+            i2cDevices: spec.firmware.i2cDevices.map((device) => ({
+              blockId: device.blockId,
+              kind: device.kind,
+              address: device.address,
+            })),
             languageAdjusted: generation.details.languageAdjusted === true,
           },
         },

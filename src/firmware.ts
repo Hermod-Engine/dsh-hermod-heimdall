@@ -47,6 +47,12 @@ export interface FirmwareUsb {
   productName?: string
 }
 
+export interface FirmwareI2cDevice {
+  blockId: string
+  kind: string
+  address: number
+}
+
 export interface FirmwareManifest {
   language: string
   target: string
@@ -58,6 +64,8 @@ export interface FirmwareManifest {
   pins?: FirmwarePin[]
   /** Optional USB device descriptor skeleton metadata. */
   usb?: FirmwareUsb
+  /** Optional I2C device table checked for address range and uniqueness. */
+  i2cDevices?: FirmwareI2cDevice[]
 }
 
 /** One schematic pin as returned by Thor's schematic export. */
@@ -180,6 +188,60 @@ function readUsb(
   }
 }
 
+function readI2cDevices(
+  value: unknown,
+  path: string,
+  errors: FirmwareCheckError[],
+): FirmwareI2cDevice[] | undefined {
+  if (value === undefined) return undefined
+  if (!Array.isArray(value)) {
+    errors.push({
+      code: 'FIRMWARE_MANIFEST_INVALID',
+      message: 'manifest 的 i2cDevices 需要数组。',
+      path,
+    })
+    return undefined
+  }
+  const devices: FirmwareI2cDevice[] = []
+  const seen = new Set<number>()
+  for (let index = 0; index < value.length; index += 1) {
+    const item = value[index]
+    if (
+      !isRecord(item) ||
+      typeof item.blockId !== 'string' ||
+      item.blockId.trim() === '' ||
+      typeof item.kind !== 'string' ||
+      item.kind.trim() === '' ||
+      typeof item.address !== 'number' ||
+      !Number.isInteger(item.address) ||
+      item.address < 0x08 ||
+      item.address > 0x77
+    ) {
+      errors.push({
+        code: 'FIRMWARE_MANIFEST_INVALID',
+        message: 'manifest 的 i2cDevices[] 需要 blockId/kind 字符串与 0x08–0x77 的整数 address。',
+        path: `${path}#i2cDevices[${index}]`,
+      })
+      continue
+    }
+    if (seen.has(item.address)) {
+      errors.push({
+        code: 'FIRMWARE_MANIFEST_INVALID',
+        message: `manifest 的 i2cDevices 中存在重复地址 0x${item.address.toString(16)}。`,
+        path: `${path}#i2cDevices[${index}]`,
+      })
+      continue
+    }
+    seen.add(item.address)
+    devices.push({
+      blockId: item.blockId.trim(),
+      kind: item.kind.trim(),
+      address: item.address,
+    })
+  }
+  return devices
+}
+
 function readManifest(
   root: string,
   errors: FirmwareCheckError[],
@@ -236,11 +298,14 @@ function readManifest(
       : undefined
   const pins = readPins(parsed.pins, path, errors)
   const usb = readUsb(parsed.usb, path, errors)
+  const i2cDevices = readI2cDevices(parsed.i2cDevices, path, errors)
   evidence.push({
     kind: 'manifest',
     detail: `${language} · ${target} · entry ${entry}${
       pins === undefined ? '' : ` · ${pins.length} pin(s)`
-    }${usb === undefined ? '' : ` · usb ${usb.class}`}`,
+    }${usb === undefined ? '' : ` · usb ${usb.class}`}${
+      i2cDevices === undefined ? '' : ` · ${i2cDevices.length} i2c device(s)`
+    }`,
   })
   return {
     language,
@@ -250,6 +315,7 @@ function readManifest(
     ...(mcuRef === undefined ? {} : { mcuRef }),
     ...(pins === undefined ? {} : { pins }),
     ...(usb === undefined ? {} : { usb }),
+    ...(i2cDevices === undefined ? {} : { i2cDevices }),
   }
 }
 
