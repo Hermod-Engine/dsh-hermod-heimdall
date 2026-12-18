@@ -2821,7 +2821,16 @@ describe('debug sessions', () => {
         slotWidthMm?: number
         slotHeightMm?: number
       }
+      lid?: { thicknessMm?: number }
     }[] = []
+    const LID = {
+      path: '/tmp/hermod-design/cv/enclosure-lid.step',
+      thicknessMm: 2,
+      outer: { min: [-41.16, -35.08, 5.52], max: [41.16, 35.08, 7.52] },
+      fitsEnvelope: true,
+      bytes: 12345,
+      volumeMm3: 7205.8,
+    }
     const VENT = {
       id: 'vent-left-1',
       edge: 'left',
@@ -2869,6 +2878,7 @@ describe('debug sessions', () => {
             openings: [OPENING],
             ventCount: 1,
             vents: [VENT],
+            lid: LID,
             fitsEnvelope: true,
             bytes: 45592,
           },
@@ -2881,7 +2891,7 @@ describe('debug sessions', () => {
         requirement: {
           name: 'Enclosed Node',
           useCase: 'Temperature monitoring over USB 5 V.',
-          form: '120x80x30 mm enclosure',
+          form: '120x80x30 mm enclosure with lid',
           power: 'USB 5 V',
           interfaces: 'I2C',
         },
@@ -2927,6 +2937,7 @@ describe('debug sessions', () => {
       slotWidthMm: 2,
       slotHeightMm: 8,
     })
+    expect(seen[0]?.lid).toEqual({ thicknessMm: 2 })
     expect(outcome.enclosurePath).toBe(seen[0]?.outputPath)
     expect(outcome.generation.passed).toBe(true)
     expect(outcome.snapshot.state).toBe('Draft')
@@ -2941,6 +2952,7 @@ describe('debug sessions', () => {
       openings: [OPENING],
       ventCount: 1,
       vents: [VENT],
+      lid: LID,
       fitsEnvelope: true,
       bytes: 45592,
       tool: 'magni_generate_enclosure',
@@ -2956,6 +2968,7 @@ describe('debug sessions', () => {
         openings: [OPENING],
         ventCount: 1,
         vents: [VENT],
+        lid: LID,
       },
     })
     rmSync(root, { recursive: true, force: true })

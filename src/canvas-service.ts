@@ -1074,6 +1074,7 @@ export type CanvasGenerateEnclosureRunner = (
       slotWidthMm?: number
       slotHeightMm?: number
     }
+    lid?: { thicknessMm?: number }
   },
   signal: AbortSignal,
 ) => Promise<unknown>
@@ -2358,6 +2359,7 @@ export class HermodCanvasService implements CanvasService {
 
     const connectors = boardConnectorsFromContract(canvas.contract)
     const ventilation = spec.mechanical.ventilation
+    const lid = spec.mechanical.lid
     let raw: unknown
     try {
       raw = await this.#runGenerateEnclosure(
@@ -2376,6 +2378,7 @@ export class HermodCanvasService implements CanvasService {
                   slotHeightMm: ventilation.slotHeightMm,
                 },
               }),
+          ...(lid === null ? {} : { lid: { thicknessMm: lid.thicknessMm } }),
         },
         signal ?? new AbortController().signal,
       )
@@ -2433,6 +2436,9 @@ export class HermodCanvasService implements CanvasService {
     const vents = Array.isArray(generation.details.vents)
       ? generation.details.vents
       : []
+    const enclosureLid = isJsonObject(generation.details.lid)
+      ? generation.details.lid
+      : null
     const enclosure = {
       path: resolved,
       interior,
@@ -2447,6 +2453,7 @@ export class HermodCanvasService implements CanvasService {
       openings,
       ventCount: vents.length,
       vents,
+      lid: enclosureLid,
       fitsEnvelope: generation.details.fitsEnvelope === true,
       bytes:
         typeof generation.details.bytes === 'number' ? generation.details.bytes : null,
@@ -2473,6 +2480,7 @@ export class HermodCanvasService implements CanvasService {
             openings: enclosure.openings,
             ventCount: enclosure.ventCount,
             vents: enclosure.vents,
+            lid: enclosure.lid,
             fitsEnvelope: enclosure.fitsEnvelope,
             bytes: enclosure.bytes,
             generatedAt,

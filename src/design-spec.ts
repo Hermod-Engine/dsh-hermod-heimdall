@@ -81,12 +81,18 @@ export interface DesignSpecVentilation {
   slotHeightMm: number
 }
 
+export interface DesignSpecLid {
+  thicknessMm: number
+}
+
 export interface DesignSpecMechanical {
   envelope: DesignSpecEnvelope | null
   material?: string
   mountingHoles: number | null
   /** Side-wall ventilation slots required for environmental sensing; null otherwise. */
   ventilation: DesignSpecVentilation | null
+  /** Flat lid requested by wording such as lid/cover/顶盖; null otherwise. */
+  lid: DesignSpecLid | null
   assumptions: string[]
 }
 
@@ -727,6 +733,13 @@ export function buildDesignSpec(
       'Environmental sensing needs airflow: side-wall ventilation slots are added on left, right and back (5 slots per wall, 2 x 8 mm).',
     )
   }
+  const wantsLid = /\blid\b|\bcover\b|顶盖|上盖|盖板|盖子/i.test(text)
+  const lid: DesignSpecLid | null = wantsLid ? { thicknessMm: 2 } : null
+  if (lid !== null) {
+    assumptions.push(
+      'Enclosure lid requested: a 2 mm flat cover plate is added on top of the shell and counts toward the envelope height.',
+    )
+  }
 
   const logicNet = needsRegulation ? '+3V3' : 'VIN'
   const firmwarePins: { pin: string; net: string; function?: string }[] = [
@@ -915,6 +928,7 @@ export function buildDesignSpec(
       ...(material === undefined ? {} : { material }),
       mountingHoles: holes,
       ventilation,
+      lid,
       assumptions,
     },
     firmware,

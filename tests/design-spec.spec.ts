@@ -97,6 +97,7 @@ describe('requirement-to-design spec', () => {
       slotWidthMm: 2,
       slotHeightMm: 8,
     })
+    expect(spec.mechanical.lid).toBeNull()
     expect(spec.firmware).toMatchObject({
       target: 'esp32s3',
       language: 'c',
@@ -253,6 +254,32 @@ describe('requirement-to-design spec', () => {
       },
     })
     expect(spec.mechanical.ventilation).toBeNull()
+  })
+
+  it('derives an enclosure lid from lid/cover wording', () => {
+    for (const form of ['100x70x30 mm enclosure with lid', '100x70x30 mm enclosure with cover']) {
+      const spec = buildDesignSpec({
+        requirement: {
+          name: 'Lidded Sensor Node',
+          useCase: 'Temperature monitoring in an enclosed box.',
+          form,
+          power: '5 V DC',
+          interfaces: 'I2C temperature sensor.',
+        },
+      })
+      expect(spec.mechanical.lid).toEqual({ thicknessMm: 2 })
+      expect(spec.mechanical.assumptions.join(' ')).toContain('Enclosure lid requested')
+    }
+    const uncovered = buildDesignSpec({
+      requirement: {
+        name: 'Open Sensor Node',
+        useCase: 'Temperature monitoring with full coverage of the board.',
+        form: '100x70x30 mm enclosure',
+        power: '5 V DC',
+        interfaces: 'I2C temperature sensor.',
+      },
+    })
+    expect(uncovered.mechanical.lid).toBeNull()
   })
 
   it('detects native firmware targets for host builds', () => {
