@@ -83,6 +83,8 @@ export interface DesignSpecVentilation {
 
 export interface DesignSpecLid {
   thicknessMm: number
+  /** Cut top ventilation slots when the enclosure also needs airflow. */
+  vented: boolean
 }
 
 export interface DesignSpecMechanical {
@@ -734,10 +736,15 @@ export function buildDesignSpec(
     )
   }
   const wantsLid = /\blid\b|\bcover\b|顶盖|上盖|盖板|盖子/i.test(text)
-  const lid: DesignSpecLid | null = wantsLid ? { thicknessMm: 2 } : null
+  const lid: DesignSpecLid | null = wantsLid
+    ? { thicknessMm: 2, vented: ventilation !== null }
+    : null
   if (lid !== null) {
     assumptions.push(
-      'Enclosure lid requested: a 2 mm flat cover plate is added on top of the shell and counts toward the envelope height.',
+      'Enclosure lid requested: a 2 mm flat cover plate is added on top of the shell and counts toward the envelope height.'
+        + (lid.vented
+          ? ' Top lid ventilation slots are cut to match the enclosure airflow requirement.'
+          : ''),
     )
   }
 

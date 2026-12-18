@@ -267,9 +267,20 @@ describe('requirement-to-design spec', () => {
           interfaces: 'I2C temperature sensor.',
         },
       })
-      expect(spec.mechanical.lid).toEqual({ thicknessMm: 2 })
+      expect(spec.mechanical.lid).toEqual({ thicknessMm: 2, vented: true })
       expect(spec.mechanical.assumptions.join(' ')).toContain('Enclosure lid requested')
+      expect(spec.mechanical.assumptions.join(' ')).toContain('Top lid ventilation slots')
     }
+    const noAirflow = buildDesignSpec({
+      requirement: {
+        name: 'Driver Node',
+        useCase: 'Motor driver controller in a closed enclosure.',
+        form: '100x70x30 mm enclosure with lid',
+        power: '5 V DC',
+        interfaces: 'I2C',
+      },
+    })
+    expect(noAirflow.mechanical.lid).toEqual({ thicknessMm: 2, vented: false })
     const uncovered = buildDesignSpec({
       requirement: {
         name: 'Open Sensor Node',

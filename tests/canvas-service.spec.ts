@@ -2821,7 +2821,7 @@ describe('debug sessions', () => {
         slotWidthMm?: number
         slotHeightMm?: number
       }
-      lid?: { thicknessMm?: number }
+      lid?: { thicknessMm?: number; vents?: boolean }
     }[] = []
     const LID = {
       path: '/tmp/hermod-design/cv/enclosure-lid.step',
@@ -2830,6 +2830,9 @@ describe('debug sessions', () => {
       fitsEnvelope: true,
       bytes: 12345,
       volumeMm3: 7205.8,
+      vents: true,
+      ventCount: 12,
+      ventSlots: [],
     }
     const VENT = {
       id: 'vent-left-1',
@@ -2937,7 +2940,7 @@ describe('debug sessions', () => {
       slotWidthMm: 2,
       slotHeightMm: 8,
     })
-    expect(seen[0]?.lid).toEqual({ thicknessMm: 2 })
+    expect(seen[0]?.lid).toEqual({ thicknessMm: 2, vents: true })
     expect(outcome.enclosurePath).toBe(seen[0]?.outputPath)
     expect(outcome.generation.passed).toBe(true)
     expect(outcome.snapshot.state).toBe('Draft')

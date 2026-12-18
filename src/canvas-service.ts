@@ -1074,7 +1074,7 @@ export type CanvasGenerateEnclosureRunner = (
       slotWidthMm?: number
       slotHeightMm?: number
     }
-    lid?: { thicknessMm?: number }
+    lid?: { thicknessMm?: number; vents?: boolean }
   },
   signal: AbortSignal,
 ) => Promise<unknown>
@@ -2378,7 +2378,9 @@ export class HermodCanvasService implements CanvasService {
                   slotHeightMm: ventilation.slotHeightMm,
                 },
               }),
-          ...(lid === null ? {} : { lid: { thicknessMm: lid.thicknessMm } }),
+          ...(lid === null
+            ? {}
+            : { lid: { thicknessMm: lid.thicknessMm, vents: lid.vented } }),
         },
         signal ?? new AbortController().signal,
       )
